@@ -2,10 +2,13 @@ namespace GroupsOnTaskbar.Core.Paths;
 
 public static class WindowsTargetPathPolicy
 {
+    private static readonly char[] InvalidComponentCharacters =
+        ['<', '>', ':', '"', '\\', '/', '|', '?', '*'];
+
     public static bool TryNormalize(string? path, out string normalized)
     {
         normalized = string.Empty;
-        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (string.IsNullOrWhiteSpace(path) || path.Any(char.IsControl)) return false;
 
         var separators = path.Replace('/', '\\');
         if (separators.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
@@ -21,11 +24,11 @@ public static class WindowsTargetPathPolicy
             if (rawSegment == ".") continue;
             if (rawSegment == "..")
             {
-                if (segments.Count == 0) return false;
-                segments.RemoveAt(segments.Count - 1);
+                if (segments.Count > 0)
+                    segments.RemoveAt(segments.Count - 1);
                 continue;
             }
-            if (rawSegment.IndexOfAny(['<', '>', ':', '"', '|', '?', '*']) >= 0) return false;
+            if (!IsSafeComponent(rawSegment)) return false;
             segments.Add(rawSegment);
         }
 
@@ -52,10 +55,25 @@ public static class WindowsTargetPathPolicy
             return true;
         }
         if (!path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
-        var uncSegments = path[2..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        if (uncSegments.Length < 2) return false;
-        prefix = $@"\\{uncSegments[0]}\{uncSegments[1]}\";
-        remainder = string.Join('\\', uncSegments.Skip(2));
+
+        var serverEnd = path.IndexOf('\\', 2);
+        if (serverEnd < 0) return false;
+
+        var server = path[2..serverEnd];
+        var shareEnd = path.IndexOf('\\', serverEnd + 1);
+        if (shareEnd < 0) shareEnd = path.Length;
+
+        var share = path[(serverEnd + 1)..shareEnd];
+        if (!IsSafeComponent(server) || !IsSafeComponent(share)) return false;
+
+        prefix = $@"\\{server}\{share}\";
+        remainder = shareEnd < path.Length ? path[(shareEnd + 1)..] : string.Empty;
         return true;
     }
+
+    private static bool IsSafeComponent(string component) =>
+        component.Length > 0
+        && component != "."
+        && component != ".."
+        && component.IndexOfAny(InvalidComponentCharacters) < 0;
 }
