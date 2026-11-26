@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.Core.Models;
 
@@ -120,11 +121,7 @@ public sealed record AppShortcut(
             DisplayName,
             SortOrder,
             new TargetPlatformBindings(
-                new WindowsTargetBinding(
-                    WindowsTargetKind.Executable,
-                    TargetPath,
-                    TargetPath,
-                    null),
+                CreateWindowsTargetBinding(TargetPath),
                 null))
     {
     }
@@ -142,8 +139,11 @@ public sealed record AppShortcut(
                 {
                     Windows = PlatformBindings.Windows with
                     {
+                        Kind = GetWindowsTargetKind(value),
                         Path = value,
-                        LastVerifiedResolvedPath = value
+                        LastVerifiedResolvedPath = GetLastVerifiedResolvedPath(
+                            PlatformBindings.Windows,
+                            value)
                     }
                 }
                 : PlatformBindings.MacOs is not null
@@ -152,13 +152,41 @@ public sealed record AppShortcut(
                         MacOs = PlatformBindings.MacOs with { BundlePath = value }
                     }
                     : new TargetPlatformBindings(
-                        Windows: new WindowsTargetBinding(
-                            WindowsTargetKind.Executable,
-                            value,
-                            value,
-                            null),
+                        Windows: CreateWindowsTargetBinding(value),
                         MacOs: null);
         }
+    }
+
+    private static WindowsTargetBinding CreateWindowsTargetBinding(string targetPath)
+    {
+        var kind = GetWindowsTargetKind(targetPath);
+        return new WindowsTargetBinding(
+            kind,
+            targetPath,
+            kind == WindowsTargetKind.Executable ? targetPath : null,
+            null);
+    }
+
+    private static WindowsTargetKind GetWindowsTargetKind(string targetPath)
+        => targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            ? WindowsTargetKind.ShellLink
+            : WindowsTargetKind.Executable;
+
+    private static string? GetLastVerifiedResolvedPath(
+        WindowsTargetBinding existing,
+        string targetPath)
+    {
+        if (GetWindowsTargetKind(targetPath) == WindowsTargetKind.Executable)
+        {
+            return targetPath;
+        }
+
+        return existing.Kind == WindowsTargetKind.ShellLink
+            && WindowsTargetPathPolicy.AreEqual(existing.Path, targetPath)
+            && existing.LastVerifiedResolvedPath is not null
+            && !WindowsTargetPathPolicy.AreEqual(existing.LastVerifiedResolvedPath, targetPath)
+                ? existing.LastVerifiedResolvedPath
+                : null;
     }
 }
 

@@ -7,7 +7,7 @@ namespace GroupsOnTaskbar.Core.Configuration;
 public sealed class ConfigurationEditor
 {
     private readonly Func<string, bool> _fileExists;
-    private readonly int _schemaVersion;
+    private readonly LauncherConfiguration _configuration;
     private AppGroup[] _groups;
 
     public ConfigurationEditor(LauncherConfiguration configuration, Func<string, bool>? fileExists = null)
@@ -22,12 +22,20 @@ public sealed class ConfigurationEditor
                 nameof(configuration));
         }
 
-        _schemaVersion = configuration.SchemaVersion;
+        _configuration = configuration with
+        {
+            Groups = CloneGroups(configuration.Groups),
+            FeatureContractVersions = [.. configuration.FeatureContractVersions]
+        };
         _fileExists = fileExists ?? File.Exists;
-        _groups = CloneGroups(configuration.Groups);
+        _groups = CloneGroups(_configuration.Groups);
     }
 
-    public LauncherConfiguration Snapshot => new(_schemaVersion, CloneGroups(_groups));
+    public LauncherConfiguration Snapshot => _configuration with
+    {
+        Groups = CloneGroups(_groups),
+        FeatureContractVersions = [.. _configuration.FeatureContractVersions]
+    };
 
     public Guid AddGroup(string name)
     {

@@ -30,6 +30,33 @@ public sealed class SettingsSessionTests
     }
 
     [Fact]
+    public async Task SaveAsync_AfterEdit_PreservesV2ConfigurationMetadata()
+    {
+        var featureVersion = FeatureContractVersion.Create("entry.independent", 1, 3);
+        var original = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [],
+            LabelDisplayMode.Hidden,
+            ShowAttentionBadge: false,
+            [featureVersion]);
+        var store = new FakeGroupStore();
+        var session = CreateSession(original, store);
+
+        Assert.NotNull(session.AddGroup("Utilities"));
+
+        var pending = session.Snapshot;
+        var saved = await session.SaveAsync();
+        var persisted = Assert.Single(store.SavedConfigurations);
+
+        AssertV2Metadata(original, pending);
+        AssertV2Metadata(original, saved);
+        AssertV2Metadata(original, persisted);
+        Assert.Single(pending.Groups);
+        Assert.NotSame(original.FeatureContractVersions, pending.FeatureContractVersions);
+        Assert.NotSame(original.FeatureContractVersions, saved.FeatureContractVersions);
+    }
+
+    [Fact]
     public async Task SaveAsync_WhenStoreThrows_SetsErrorAndKeepsEdits()
     {
         var store = new FakeGroupStore
@@ -113,6 +140,16 @@ public sealed class SettingsSessionTests
     private static SettingsSession CreateSession(LauncherConfiguration configuration, FakeGroupStore? store = null)
     {
         return new SettingsSession(configuration, store ?? new FakeGroupStore(), _ => true);
+    }
+
+    private static void AssertV2Metadata(
+        LauncherConfiguration expected,
+        LauncherConfiguration actual)
+    {
+        Assert.Equal(expected.SchemaVersion, actual.SchemaVersion);
+        Assert.Equal(expected.LabelDisplayMode, actual.LabelDisplayMode);
+        Assert.Equal(expected.ShowAttentionBadge, actual.ShowAttentionBadge);
+        Assert.Equal(expected.FeatureContractVersions, actual.FeatureContractVersions);
     }
 
     private sealed class FakeGroupStore : IGroupStore

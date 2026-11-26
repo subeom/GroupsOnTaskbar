@@ -124,6 +124,91 @@ public sealed class ConfigurationEditorTests
     }
 
     [Fact]
+    public void UpdateShortcut_FromExecutableToShellLink_NormalizesAndRecomputesTargetSemantics()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var editor = CreateEditor(
+            CreateGroup(
+                groupId,
+                "Utilities",
+                0,
+                CreateShortcut(shortcutId, "Editor", @"C:\Apps\Editor.exe", 0)));
+
+        editor.UpdateShortcut(
+            groupId,
+            shortcutId,
+            "Editor link",
+            @"C:\Links\Folder\..\Editor.lnk");
+
+        var binding = editor.Snapshot.Groups[0].Shortcuts[0].PlatformBindings.Windows;
+        Assert.NotNull(binding);
+        Assert.Equal(WindowsTargetKind.ShellLink, binding.Kind);
+        Assert.Equal(@"C:\Links\Editor.lnk", binding.Path);
+        Assert.Null(binding.LastVerifiedResolvedPath);
+    }
+
+    [Fact]
+    public void UpdateShortcut_FromShellLinkToExecutable_NormalizesAndRecomputesTargetSemantics()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var shellLink = new AppShortcut(
+            shortcutId,
+            "Editor link",
+            0,
+            new TargetPlatformBindings(
+                new WindowsTargetBinding(
+                    WindowsTargetKind.ShellLink,
+                    @"C:\Links\Editor.lnk",
+                    @"C:\Apps\Editor.exe",
+                    null),
+                null));
+        var editor = CreateEditor(CreateGroup(groupId, "Utilities", 0, shellLink));
+
+        editor.UpdateShortcut(
+            groupId,
+            shortcutId,
+            "Editor",
+            @"C:\Apps\Folder\..\Editor.exe");
+
+        var binding = editor.Snapshot.Groups[0].Shortcuts[0].PlatformBindings.Windows;
+        Assert.NotNull(binding);
+        Assert.Equal(WindowsTargetKind.Executable, binding.Kind);
+        Assert.Equal(@"C:\Apps\Editor.exe", binding.Path);
+        Assert.Equal(@"C:\Apps\Editor.exe", binding.LastVerifiedResolvedPath);
+    }
+
+    [Fact]
+    public void UpdateShortcut_WhenShellLinkPathIsUnchanged_PreservesResolvedTarget()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var shellLinkPath = @"C:\Links\Editor.lnk";
+        var resolvedPath = @"C:\Apps\Editor.exe";
+        var shellLink = new AppShortcut(
+            shortcutId,
+            "Editor link",
+            0,
+            new TargetPlatformBindings(
+                new WindowsTargetBinding(
+                    WindowsTargetKind.ShellLink,
+                    shellLinkPath,
+                    resolvedPath,
+                    null),
+                null));
+        var editor = CreateEditor(CreateGroup(groupId, "Utilities", 0, shellLink));
+
+        editor.UpdateShortcut(groupId, shortcutId, "Editor shortcut", shellLinkPath);
+
+        var binding = editor.Snapshot.Groups[0].Shortcuts[0].PlatformBindings.Windows;
+        Assert.NotNull(binding);
+        Assert.Equal(WindowsTargetKind.ShellLink, binding.Kind);
+        Assert.Equal(shellLinkPath, binding.Path);
+        Assert.Equal(resolvedPath, binding.LastVerifiedResolvedPath);
+    }
+
+    [Fact]
     public void MoveShortcut_ReordersAndBoundaryMoveIsNoOp()
     {
         var groupId = Guid.NewGuid();

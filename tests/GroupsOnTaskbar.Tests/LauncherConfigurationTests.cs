@@ -6,6 +6,23 @@ namespace GroupsOnTaskbar.Tests;
 
 public sealed class LauncherConfigurationTests
 {
+    [Theory]
+    [InlineData(@"C:\Apps\Editor.exe", WindowsTargetKind.Executable, @"C:\Apps\Editor.exe")]
+    [InlineData(@"C:\Links\Editor.lnk", WindowsTargetKind.ShellLink, null)]
+    public void Compatibility_constructor_infers_windows_target_semantics(
+        string targetPath,
+        WindowsTargetKind expectedKind,
+        string? expectedResolvedPath)
+    {
+        var shortcut = new AppShortcut(Guid.NewGuid(), "Editor", targetPath, 0);
+
+        var binding = shortcut.PlatformBindings.Windows;
+        Assert.NotNull(binding);
+        Assert.Equal(expectedKind, binding.Kind);
+        Assert.Equal(targetPath, binding.Path);
+        Assert.Equal(expectedResolvedPath, binding.LastVerifiedResolvedPath);
+    }
+
     [Fact]
     public void V2_configuration_round_trips_platform_bindings()
     {
