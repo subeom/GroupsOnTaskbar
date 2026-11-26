@@ -44,6 +44,13 @@ public static class ConfigurationValidator
                 MaximumGroupNameLength,
                 "group");
 
+            if (string.IsNullOrWhiteSpace(group.EntryFileName))
+            {
+                issues.Add(new ValidationIssue(
+                    $"{groupField}.entryFileName",
+                    "The entry filename is required."));
+            }
+
             if (group.Shortcuts is null)
             {
                 issues.Add(new ValidationIssue($"{groupField}.shortcuts", "A shortcuts collection is required."));
