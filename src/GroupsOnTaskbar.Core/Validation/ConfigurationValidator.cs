@@ -23,78 +23,270 @@ public static class ConfigurationValidator
         if (configuration.Groups is null)
         {
             issues.Add(new ValidationIssue("groups", "At least an empty groups collection is required."));
-            return issues;
         }
-
-        for (var groupIndex = 0; groupIndex < configuration.Groups.Length; groupIndex++)
+        else
         {
-            var group = configuration.Groups[groupIndex];
-            var groupField = $"groups[{groupIndex}]";
+            var groupIds = new HashSet<Guid>();
+            var targetIds = new HashSet<Guid>();
 
-            if (group is null)
+            for (var groupIndex = 0; groupIndex < configuration.Groups.Length; groupIndex++)
             {
-                issues.Add(new ValidationIssue(groupField, "A group entry is required."));
-                continue;
-            }
+                var group = configuration.Groups[groupIndex];
+                var groupField = $"groups[{groupIndex}]";
 
-            ValidateName(
-                issues,
-                $"{groupField}.name",
-                group.Name,
-                MaximumGroupNameLength,
-                "group");
-
-            if (string.IsNullOrWhiteSpace(group.EntryFileName))
-            {
-                issues.Add(new ValidationIssue(
-                    $"{groupField}.entryFileName",
-                    "The entry filename is required."));
-            }
-
-            if (group.Shortcuts is null)
-            {
-                issues.Add(new ValidationIssue($"{groupField}.shortcuts", "A shortcuts collection is required."));
-                continue;
-            }
-
-            var normalizedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            for (var shortcutIndex = 0; shortcutIndex < group.Shortcuts.Length; shortcutIndex++)
-            {
-                var shortcut = group.Shortcuts[shortcutIndex];
-                var shortcutField = $"{groupField}.shortcuts[{shortcutIndex}]";
-
-                if (shortcut is null)
+                if (group is null)
                 {
-                    issues.Add(new ValidationIssue(shortcutField, "A shortcut entry is required."));
+                    issues.Add(new ValidationIssue(groupField, "A group entry is required."));
                     continue;
                 }
 
+                ValidateIdentity(issues, $"{groupField}.id", group.Id, groupIds, "group");
                 ValidateName(
                     issues,
-                    $"{shortcutField}.displayName",
-                    shortcut.DisplayName,
-                    MaximumShortcutNameLength,
-                    "shortcut");
+                    $"{groupField}.name",
+                    group.Name,
+                    MaximumGroupNameLength,
+                    "group");
 
-                if (!TryNormalizeSupportedTargetPath(shortcut.TargetPath, out var normalizedPath))
+                if (group.SortOrder != groupIndex)
                 {
                     issues.Add(new ValidationIssue(
-                        $"{shortcutField}.targetPath",
-                        "The target must be an absolute .exe or .lnk path."));
+                        $"{groupField}.sortOrder",
+                        "Group sort orders must be dense starting at zero."));
+                }
+
+                ValidateEntryFileName(issues, $"{groupField}.entryFileName", group.EntryFileName);
+
+                if (group.Shortcuts is null)
+                {
+                    issues.Add(new ValidationIssue($"{groupField}.shortcuts", "A shortcuts collection is required."));
                     continue;
                 }
 
-                if (!normalizedTargets.Add(normalizedPath))
+                var normalizedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (var shortcutIndex = 0; shortcutIndex < group.Shortcuts.Length; shortcutIndex++)
                 {
-                    issues.Add(new ValidationIssue(
-                        $"{shortcutField}.targetPath",
-                        "The target already exists in this group."));
+                    var shortcut = group.Shortcuts[shortcutIndex];
+                    var shortcutField = $"{groupField}.shortcuts[{shortcutIndex}]";
+
+                    if (shortcut is null)
+                    {
+                        issues.Add(new ValidationIssue(shortcutField, "A shortcut entry is required."));
+                        continue;
+                    }
+
+                    ValidateIdentity(
+                        issues,
+                        $"{shortcutField}.id",
+                        shortcut.Id,
+                        targetIds,
+                        "target");
+                    ValidateName(
+                        issues,
+                        $"{shortcutField}.displayName",
+                        shortcut.DisplayName,
+                        MaximumShortcutNameLength,
+                        "shortcut");
+
+                    if (shortcut.SortOrder != shortcutIndex)
+                    {
+                        issues.Add(new ValidationIssue(
+                            $"{shortcutField}.sortOrder",
+                            "Target sort orders must be dense starting at zero."));
+                    }
+
+                    ValidatePlatformBindings(
+                        issues,
+                        shortcutField,
+                        shortcut.PlatformBindings,
+                        normalizedTargets);
                 }
             }
         }
 
+        ValidateFeatureContractVersions(issues, configuration.FeatureContractVersions);
         return issues;
+    }
+
+    public static LauncherConfiguration Normalize(LauncherConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        var normalizedGroups = configuration.Groups
+            .OrderBy(group => group.SortOrder)
+            .ThenBy(group => group.Id)
+            .Select((group, groupIndex) => group with
+            {
+                Name = group.Name.Trim(),
+                SortOrder = groupIndex,
+                Shortcuts = group.Shortcuts
+                    .OrderBy(shortcut => shortcut.SortOrder)
+                    .ThenBy(shortcut => shortcut.Id)
+                    .Select((shortcut, shortcutIndex) => shortcut with
+                    {
+                        DisplayName = shortcut.DisplayName.Trim(),
+                        SortOrder = shortcutIndex
+                    })
+                    .ToArray()
+            })
+            .ToArray();
+
+        var versionsById = ParityFeatureRegistry.Current.Values.ToDictionary(
+            version => version.FeatureId,
+            StringComparer.Ordinal);
+        foreach (var existing in configuration.FeatureContractVersions)
+        {
+            versionsById[existing.FeatureId] = existing;
+        }
+
+        return configuration with
+        {
+            Groups = normalizedGroups,
+            FeatureContractVersions = versionsById.Values
+                .OrderBy(version => version.FeatureId, StringComparer.Ordinal)
+                .ToArray()
+        };
+    }
+
+    private static void ValidateIdentity(
+        ICollection<ValidationIssue> issues,
+        string field,
+        Guid id,
+        ISet<Guid> knownIds,
+        string label)
+    {
+        if (id == Guid.Empty)
+        {
+            issues.Add(new ValidationIssue(field, $"The {label} id is required."));
+        }
+        else if (!knownIds.Add(id))
+        {
+            issues.Add(new ValidationIssue(field, $"The {label} id is duplicated."));
+        }
+    }
+
+    private static void ValidateEntryFileName(
+        ICollection<ValidationIssue> issues,
+        string field,
+        string entryFileName)
+    {
+        if (string.IsNullOrWhiteSpace(entryFileName)
+            || entryFileName == "."
+            || entryFileName == ".."
+            || entryFileName.IndexOf('/') >= 0
+            || entryFileName.IndexOf('\\') >= 0
+            || !entryFileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            issues.Add(new ValidationIssue(
+                field,
+                "The entry filename must be a .lnk filename without path separators."));
+        }
+    }
+
+    private static void ValidatePlatformBindings(
+        ICollection<ValidationIssue> issues,
+        string shortcutField,
+        TargetPlatformBindings? bindings,
+        ISet<string> normalizedTargets)
+    {
+        var bindingsField = $"{shortcutField}.platformBindings";
+        if (bindings is null || bindings.Windows is null || bindings.MacOs is not null)
+        {
+            issues.Add(new ValidationIssue(
+                bindingsField,
+                "A Windows-only platform binding is required for this build."));
+        }
+
+        if (bindings?.Windows is null)
+        {
+            return;
+        }
+
+        var binding = bindings.Windows;
+        var windowsField = $"{bindingsField}.windows";
+        if (!TryNormalizeSupportedTargetPath(binding.Path, out var normalizedPath))
+        {
+            issues.Add(new ValidationIssue(
+                $"{windowsField}.path",
+                "The target must be an absolute .exe or .lnk path."));
+        }
+        else if (!normalizedTargets.Add(normalizedPath))
+        {
+            issues.Add(new ValidationIssue(
+                $"{windowsField}.path",
+                "The target already exists in this group."));
+        }
+
+        if (binding.Kind == WindowsTargetKind.PackagedApplication)
+        {
+            if (string.IsNullOrWhiteSpace(binding.AppUserModelId))
+            {
+                issues.Add(new ValidationIssue(
+                    $"{windowsField}.appUserModelId",
+                    "The application user model id is required for a packaged target."));
+            }
+
+            if (string.IsNullOrWhiteSpace(binding.PackageFamilyName))
+            {
+                issues.Add(new ValidationIssue(
+                    $"{windowsField}.packageFamilyName",
+                    "The package family name is required for a packaged target."));
+            }
+        }
+    }
+
+    private static void ValidateFeatureContractVersions(
+        ICollection<ValidationIssue> issues,
+        FeatureContractVersion[]? versions)
+    {
+        if (versions is null)
+        {
+            issues.Add(new ValidationIssue(
+                "featureContractVersions",
+                "A feature contract versions collection is required."));
+            return;
+        }
+
+        var featureIds = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var versionIndex = 0; versionIndex < versions.Length; versionIndex++)
+        {
+            var version = versions[versionIndex];
+            var versionField = $"featureContractVersions[{versionIndex}]";
+            if (version is null)
+            {
+                issues.Add(new ValidationIssue(versionField, "A feature contract version is required."));
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(version.FeatureId))
+            {
+                issues.Add(new ValidationIssue(
+                    $"{versionField}.featureId",
+                    "The feature id is required."));
+            }
+            else if (!featureIds.Add(version.FeatureId))
+            {
+                issues.Add(new ValidationIssue(
+                    "featureContractVersions",
+                    "Feature ids must be unique."));
+            }
+
+            if (version.Major < 0)
+            {
+                issues.Add(new ValidationIssue(
+                    $"{versionField}.major",
+                    "The feature major version cannot be negative."));
+            }
+
+            if (version.Minor < 0)
+            {
+                issues.Add(new ValidationIssue(
+                    $"{versionField}.minor",
+                    "The feature minor version cannot be negative."));
+            }
+        }
     }
 
     private static bool TryNormalizeSupportedTargetPath(string path, out string normalizedPath)

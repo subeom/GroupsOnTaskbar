@@ -97,6 +97,41 @@ public sealed class ConfigurationEditorTests
     }
 
     [Fact]
+    public void AddShortcut_WithWindowsBinding_PreservesBindingMetadata()
+    {
+        var groupId = Guid.NewGuid();
+        var featureVersion = FeatureContractVersion.Create("entry.independent", 3, 2);
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [CreateGroup(groupId, "Utilities", 0)],
+            LabelDisplayMode.Hidden,
+            false,
+            [featureVersion]);
+        var binding = new WindowsTargetBinding(
+            WindowsTargetKind.PackagedApplication,
+            @"C:\Apps\Folder\..\Packaged.exe",
+            @"C:\Apps\Resolved.exe",
+            "Contoso.App_123!App",
+            "Contoso.App_123abc");
+        var editor = new ConfigurationEditor(configuration, _ => true);
+
+        var shortcutId = editor.AddShortcut(groupId, "  Packaged  ", binding);
+
+        var snapshot = editor.Snapshot;
+        var shortcut = Assert.Single(Assert.Single(snapshot.Groups).Shortcuts);
+        Assert.Equal(shortcutId, shortcut.Id);
+        Assert.Equal("Packaged", shortcut.DisplayName);
+        Assert.Equal(
+            binding with { Path = @"C:\Apps\Packaged.exe" },
+            shortcut.PlatformBindings.Windows);
+        Assert.Null(shortcut.PlatformBindings.MacOs);
+        Assert.Equal(LabelDisplayMode.Hidden, snapshot.LabelDisplayMode);
+        Assert.False(snapshot.ShowAttentionBadge);
+        Assert.Equal([featureVersion], snapshot.FeatureContractVersions);
+        AssertValid(editor);
+    }
+
+    [Fact]
     public void UpdateShortcut_CanKeepItsOwnPath_AndRejectsUnsupportedExtension()
     {
         var groupId = Guid.NewGuid();
@@ -195,17 +230,22 @@ public sealed class ConfigurationEditorTests
                     WindowsTargetKind.ShellLink,
                     shellLinkPath,
                     resolvedPath,
-                    null),
+                    "Contoso.Editor!Editor",
+                    "Contoso.Editor_123"),
                 null));
         var editor = CreateEditor(CreateGroup(groupId, "Utilities", 0, shellLink));
 
         editor.UpdateShortcut(groupId, shortcutId, "Editor shortcut", shellLinkPath);
 
-        var binding = editor.Snapshot.Groups[0].Shortcuts[0].PlatformBindings.Windows;
+        var shortcut = editor.Snapshot.Groups[0].Shortcuts[0];
+        var binding = shortcut.PlatformBindings.Windows;
+        Assert.Equal(shortcutId, shortcut.Id);
         Assert.NotNull(binding);
         Assert.Equal(WindowsTargetKind.ShellLink, binding.Kind);
         Assert.Equal(shellLinkPath, binding.Path);
         Assert.Equal(resolvedPath, binding.LastVerifiedResolvedPath);
+        Assert.Equal("Contoso.Editor!Editor", binding.AppUserModelId);
+        Assert.Equal("Contoso.Editor_123", binding.PackageFamilyName);
     }
 
     [Fact]

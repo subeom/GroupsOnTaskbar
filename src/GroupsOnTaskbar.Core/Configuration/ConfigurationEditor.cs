@@ -76,17 +76,41 @@ public sealed class ConfigurationEditor
 
     public Guid AddShortcut(Guid groupId, string displayName, string targetPath)
     {
+        var binding = CreateWindowsTargetBinding(targetPath);
+        return AddShortcutCore(groupId, displayName, binding, nameof(targetPath));
+    }
+
+    public Guid AddShortcut(Guid groupId, string displayName, WindowsTargetBinding binding)
+        => AddShortcutCore(groupId, displayName, binding, nameof(binding));
+
+    private Guid AddShortcutCore(
+        Guid groupId,
+        string displayName,
+        WindowsTargetBinding binding,
+        string bindingParameterName)
+    {
         var groupIndex = FindGroupIndex(groupId);
         var trimmedName = ValidateAndTrimName(
             displayName,
             ConfigurationValidator.MaximumShortcutNameLength,
             nameof(displayName),
             "shortcut");
-        var normalizedTargetPath = ValidateAndNormalizeTargetPath(targetPath, _groups[groupIndex].Shortcuts.Select(shortcut => shortcut.TargetPath));
+        var normalizedBinding = ValidateAndNormalizeWindowsBinding(
+            binding,
+            _groups[groupIndex].Shortcuts.Select(shortcut => shortcut.PlatformBindings.Windows!.Path),
+            bindingParameterName);
         var shortcutId = Guid.NewGuid();
 
         var updatedGroups = CloneGroups(_groups);
-        AppShortcut[] updatedShortcuts = [.. updatedGroups[groupIndex].Shortcuts, new AppShortcut(shortcutId, trimmedName, normalizedTargetPath, 0)];
+        AppShortcut[] updatedShortcuts =
+        [
+            .. updatedGroups[groupIndex].Shortcuts,
+            new AppShortcut(
+                shortcutId,
+                trimmedName,
+                0,
+                new TargetPlatformBindings(normalizedBinding, null))
+        ];
         updatedGroups[groupIndex] = updatedGroups[groupIndex] with { Shortcuts = updatedShortcuts };
         _groups = NormalizeGroups(updatedGroups);
         return shortcutId;
@@ -96,23 +120,68 @@ public sealed class ConfigurationEditor
     {
         var groupIndex = FindGroupIndex(groupId);
         var shortcutIndex = FindShortcutIndex(_groups[groupIndex], shortcutId);
+        var existingBinding = _groups[groupIndex].Shortcuts[shortcutIndex].PlatformBindings.Windows!;
+        var kind = GetWindowsTargetKind(targetPath);
+        var binding = existingBinding with
+        {
+            Kind = kind,
+            Path = targetPath,
+            LastVerifiedResolvedPath = GetLastVerifiedResolvedPath(existingBinding, targetPath, kind)
+        };
+
+        UpdateShortcutCore(
+            groupIndex,
+            shortcutIndex,
+            displayName,
+            binding,
+            nameof(targetPath));
+    }
+
+    public void UpdateShortcut(
+        Guid groupId,
+        Guid shortcutId,
+        string displayName,
+        WindowsTargetBinding binding)
+    {
+        var groupIndex = FindGroupIndex(groupId);
+        var shortcutIndex = FindShortcutIndex(_groups[groupIndex], shortcutId);
+        UpdateShortcutCore(
+            groupIndex,
+            shortcutIndex,
+            displayName,
+            binding,
+            nameof(binding));
+    }
+
+    private void UpdateShortcutCore(
+        int groupIndex,
+        int shortcutIndex,
+        string displayName,
+        WindowsTargetBinding binding,
+        string bindingParameterName)
+    {
         var trimmedName = ValidateAndTrimName(
             displayName,
             ConfigurationValidator.MaximumShortcutNameLength,
             nameof(displayName),
             "shortcut");
-        var normalizedTargetPath = ValidateAndNormalizeTargetPath(
-            targetPath,
+        var shortcut = _groups[groupIndex].Shortcuts[shortcutIndex];
+        var normalizedBinding = ValidateAndNormalizeWindowsBinding(
+            binding,
             _groups[groupIndex].Shortcuts
-                .Where(shortcut => shortcut.Id != shortcutId)
-                .Select(shortcut => shortcut.TargetPath));
+                .Where(existing => existing.Id != shortcut.Id)
+                .Select(existing => existing.PlatformBindings.Windows!.Path),
+            bindingParameterName);
 
         var updatedGroups = CloneGroups(_groups);
         var updatedShortcuts = NormalizeShortcuts(updatedGroups[groupIndex].Shortcuts);
         updatedShortcuts[shortcutIndex] = updatedShortcuts[shortcutIndex] with
         {
             DisplayName = trimmedName,
-            TargetPath = normalizedTargetPath
+            PlatformBindings = updatedShortcuts[shortcutIndex].PlatformBindings with
+            {
+                Windows = normalizedBinding
+            }
         };
 
         updatedGroups[groupIndex] = updatedGroups[groupIndex] with { Shortcuts = updatedShortcuts };
@@ -153,22 +222,79 @@ public sealed class ConfigurationEditor
         _groups = NormalizeGroups(updatedGroups);
     }
 
-    private string ValidateAndNormalizeTargetPath(string targetPath, IEnumerable<string> existingPaths)
+    private WindowsTargetBinding ValidateAndNormalizeWindowsBinding(
+        WindowsTargetBinding binding,
+        IEnumerable<string> existingPaths,
+        string parameterName)
     {
-        var issues = ShortcutTargetValidator.ValidateForAdd(targetPath, existingPaths, _fileExists);
+        ArgumentNullException.ThrowIfNull(binding, parameterName);
+
+        var issues = ShortcutTargetValidator.ValidateForAdd(binding.Path, existingPaths, _fileExists);
         if (issues.Count > 0)
         {
             throw new ArgumentException(
                 string.Join("; ", issues.Select(issue => issue.Message)),
-                nameof(targetPath));
+                parameterName);
         }
 
-        if (!WindowsTargetPathPolicy.TryNormalize(targetPath, out var normalizedTargetPath))
+        if (binding.Kind == WindowsTargetKind.PackagedApplication
+            && (string.IsNullOrWhiteSpace(binding.AppUserModelId)
+                || string.IsNullOrWhiteSpace(binding.PackageFamilyName)))
         {
-            throw new ArgumentException("The selected target must use an absolute path.", nameof(targetPath));
+            throw new ArgumentException(
+                "Packaged targets require an application user model id and package family name.",
+                parameterName);
         }
 
-        return normalizedTargetPath;
+        if (!WindowsTargetPathPolicy.TryNormalize(binding.Path, out var normalizedTargetPath))
+        {
+            throw new ArgumentException("The selected target must use an absolute path.", parameterName);
+        }
+
+        var normalizedResolvedPath = binding.LastVerifiedResolvedPath;
+        if (WindowsTargetPathPolicy.AreEqual(binding.LastVerifiedResolvedPath, binding.Path))
+        {
+            normalizedResolvedPath = normalizedTargetPath;
+        }
+
+        return binding with
+        {
+            Path = normalizedTargetPath,
+            LastVerifiedResolvedPath = normalizedResolvedPath
+        };
+    }
+
+    private static WindowsTargetBinding CreateWindowsTargetBinding(string targetPath)
+    {
+        var kind = GetWindowsTargetKind(targetPath);
+        return new WindowsTargetBinding(
+            kind,
+            targetPath,
+            kind == WindowsTargetKind.Executable ? targetPath : null,
+            null);
+    }
+
+    private static WindowsTargetKind GetWindowsTargetKind(string targetPath)
+        => targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            ? WindowsTargetKind.ShellLink
+            : WindowsTargetKind.Executable;
+
+    private static string? GetLastVerifiedResolvedPath(
+        WindowsTargetBinding existing,
+        string targetPath,
+        WindowsTargetKind kind)
+    {
+        if (kind == WindowsTargetKind.Executable)
+        {
+            return targetPath;
+        }
+
+        return existing.Kind == WindowsTargetKind.ShellLink
+            && WindowsTargetPathPolicy.AreEqual(existing.Path, targetPath)
+            && existing.LastVerifiedResolvedPath is not null
+            && !WindowsTargetPathPolicy.AreEqual(existing.LastVerifiedResolvedPath, targetPath)
+                ? existing.LastVerifiedResolvedPath
+                : null;
     }
 
     private static string ValidateAndTrimName(string value, int maximumLength, string paramName, string label)

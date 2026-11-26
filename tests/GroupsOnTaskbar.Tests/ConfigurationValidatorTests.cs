@@ -44,7 +44,9 @@ public sealed class ConfigurationValidatorTests
         var issues = ConfigurationValidator.Validate(configuration);
 
         Assert.Contains(issues, issue => issue.Field.EndsWith(".name", StringComparison.Ordinal));
-        Assert.Contains(issues, issue => issue.Field.EndsWith(".targetPath", StringComparison.Ordinal));
+        Assert.Contains(
+            issues,
+            issue => issue.Field.EndsWith(".platformBindings.windows.path", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -67,7 +69,7 @@ public sealed class ConfigurationValidatorTests
 
         Assert.Contains(
             issues,
-            issue => issue.Field == "groups[0].shortcuts[1].targetPath"
+            issue => issue.Field == "groups[0].shortcuts[1].platformBindings.windows.path"
                 && issue.Message == "The target already exists in this group.");
     }
 
@@ -94,5 +96,303 @@ public sealed class ConfigurationValidatorTests
 
         Assert.Contains(issues, issue => issue.Field == "groups[0].name");
         Assert.Contains(issues, issue => issue.Field == "groups[0].shortcuts[0].displayName");
+    }
+
+    [Fact]
+    public void Validate_WhenGroupAndTargetIdsAreDuplicated_ReturnsIdentityIssues()
+    {
+        var groupId = Guid.NewGuid();
+        var targetId = Guid.NewGuid();
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(
+                groupId,
+                "First",
+                0,
+                TestConfiguration.WindowsShortcut(targetId, "First app", order: 0)),
+            TestConfiguration.Group(
+                groupId,
+                "Second",
+                1,
+                TestConfiguration.WindowsShortcut(targetId, "Second app", order: 0)));
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(issues, issue => issue.Field == "groups[1].id");
+        Assert.Contains(issues, issue => issue.Field == "groups[1].shortcuts[0].id");
+    }
+
+    [Fact]
+    public void Validate_WhenIdsAreEmpty_ReturnsIdentityIssues()
+    {
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(
+                Guid.Empty,
+                "Group",
+                0,
+                TestConfiguration.WindowsShortcut(Guid.Empty, "App", order: 0)));
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(issues, issue => issue.Field == "groups[0].id");
+        Assert.Contains(issues, issue => issue.Field == "groups[0].shortcuts[0].id");
+    }
+
+    [Fact]
+    public void Validate_WhenWindowsBindingHasNoPath_ReturnsWindowsPathIssue()
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "App") with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                new WindowsTargetBinding(
+                    WindowsTargetKind.Executable,
+                    " ",
+                    null,
+                    null),
+                null)
+        };
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut));
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.path");
+    }
+
+    [Fact]
+    public void Validate_WhenPlatformBindingsAreNotWindowsOnly_ReturnsBindingIssues()
+    {
+        var missing = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "Missing", order: 0) with
+        {
+            PlatformBindings = new TargetPlatformBindings(null, null)
+        };
+        var macOnly = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "Mac", order: 1) with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                null,
+                new MacOsTargetBinding("/Applications/App.app", "test.app", null))
+        };
+        var both = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "Both", order: 2) with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                TestConfiguration.WindowsBinding(@"C:\Apps\Both.exe"),
+                new MacOsTargetBinding("/Applications/Both.app", "test.both", null))
+        };
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(
+                    Guid.NewGuid(),
+                    "Group",
+                    0,
+                    missing,
+                    macOnly,
+                    both)));
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings");
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[1].platformBindings");
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[2].platformBindings");
+    }
+
+    [Theory]
+    [InlineData("relative.exe")]
+    [InlineData(@"C:\Apps\App.cmd")]
+    public void Validate_WhenWindowsPathIsNotAnAbsoluteSupportedTarget_ReturnsWindowsPathIssue(
+        string path)
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "App", path);
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut));
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.path");
+    }
+
+    [Fact]
+    public void Validate_WhenPackagedBindingMetadataIsMissing_ReturnsPackageFieldIssues()
+    {
+        var shortcut = new AppShortcut(
+            Guid.NewGuid(),
+            "Packaged",
+            0,
+            new TargetPlatformBindings(
+                new WindowsTargetBinding(
+                    WindowsTargetKind.PackagedApplication,
+                    @"C:\Program Files\WindowsApps\App.exe",
+                    null,
+                    " ",
+                    ""),
+                null));
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut)));
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.appUserModelId");
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.packageFamilyName");
+    }
+
+    [Fact]
+    public void Validate_WhenOrdersAreNotDense_ReturnsOrderIssues()
+    {
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(
+                Guid.NewGuid(),
+                "First",
+                1,
+                TestConfiguration.WindowsShortcut(Guid.NewGuid(), "First app", order: 2)),
+            TestConfiguration.Group(Guid.NewGuid(), "Second", 2));
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(issues, issue => issue.Field == "groups[0].sortOrder");
+        Assert.Contains(issues, issue => issue.Field == "groups[0].shortcuts[0].sortOrder");
+        Assert.Contains(issues, issue => issue.Field == "groups[1].sortOrder");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Group.lnk/child")]
+    [InlineData(@"Group.lnk\child")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("Group.exe")]
+    public void Validate_WhenEntryFileNameIsInvalid_ReturnsEntryFileNameIssue(string entryFileName)
+    {
+        var group = new AppGroup(
+            Guid.NewGuid(),
+            "Group",
+            0,
+            entryFileName,
+            [],
+            GroupIconAppearance.Default);
+
+        var issues = ConfigurationValidator.Validate(TestConfiguration.V2(group));
+
+        Assert.Contains(issues, issue => issue.Field == "groups[0].entryFileName");
+    }
+
+    [Fact]
+    public void Validate_AllowsDuplicateGroupNames()
+    {
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(Guid.NewGuid(), "Utilities"),
+            TestConfiguration.Group(Guid.NewGuid(), "Utilities", 1));
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Empty(issues);
+    }
+
+    [Fact]
+    public void Validate_WhenFeatureIdsAreDuplicated_ReturnsCollectionIssue()
+    {
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(Guid.NewGuid(), "Group")) with
+        {
+            FeatureContractVersions =
+            [
+                FeatureContractVersion.Create("entry.independent", 1, 0),
+                FeatureContractVersion.Create("entry.independent", 1, 1)
+            ]
+        };
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "featureContractVersions");
+    }
+
+    [Fact]
+    public void Validate_WhenFeatureVersionsAreNegative_ReturnsVersionFieldIssues()
+    {
+        var configuration = LauncherConfiguration.Empty with
+        {
+            FeatureContractVersions =
+            [
+                new FeatureContractVersion("custom.feature", -1, -2)
+            ]
+        };
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(issues, issue => issue.Field == "featureContractVersions[0].major");
+        Assert.Contains(issues, issue => issue.Field == "featureContractVersions[0].minor");
+    }
+
+    [Fact]
+    public void Normalize_SortsTrimsAndMergesFeatureVersionsWithOrdinalOverrides()
+    {
+        var firstGroupId = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var secondGroupId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var firstTargetId = Guid.Parse("00000000-0000-0000-0000-000000000004");
+        var secondTargetId = Guid.Parse("00000000-0000-0000-0000-000000000003");
+        var overrideVersion = FeatureContractVersion.Create("fan.radial", 7, 3);
+        var customVersion = FeatureContractVersion.Create("custom.feature", 2, 4);
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                TestConfiguration.Group(
+                    firstGroupId,
+                    "  Second  ",
+                    2,
+                    TestConfiguration.WindowsShortcut(
+                        firstTargetId,
+                        "  Later  ",
+                        @"C:\Apps\Later.exe",
+                        5),
+                    TestConfiguration.WindowsShortcut(
+                        secondTargetId,
+                        "  Earlier  ",
+                        @"C:\Apps\Earlier.exe",
+                        1)),
+                TestConfiguration.Group(secondGroupId, "  First  ", 0)
+            ],
+            LabelDisplayMode.Hidden,
+            false,
+            [overrideVersion, customVersion]);
+
+        var normalized = ConfigurationValidator.Normalize(configuration);
+
+        Assert.Equal([secondGroupId, firstGroupId], normalized.Groups.Select(group => group.Id));
+        Assert.Equal(["First", "Second"], normalized.Groups.Select(group => group.Name));
+        Assert.Equal([0, 1], normalized.Groups.Select(group => group.SortOrder));
+        Assert.Equal(
+            [secondTargetId, firstTargetId],
+            normalized.Groups[1].Shortcuts.Select(shortcut => shortcut.Id));
+        Assert.Equal(
+            ["Earlier", "Later"],
+            normalized.Groups[1].Shortcuts.Select(shortcut => shortcut.DisplayName));
+        Assert.Equal([0, 1], normalized.Groups[1].Shortcuts.Select(shortcut => shortcut.SortOrder));
+        Assert.Equal(LabelDisplayMode.Hidden, normalized.LabelDisplayMode);
+        Assert.False(normalized.ShowAttentionBadge);
+        Assert.Equal(overrideVersion, normalized.FeatureContractVersions.Single(
+            version => version.FeatureId == "fan.radial"));
+        Assert.Contains(customVersion, normalized.FeatureContractVersions);
+        Assert.Equal(
+            normalized.FeatureContractVersions
+                .Select(version => version.FeatureId)
+                .OrderBy(featureId => featureId, StringComparer.Ordinal),
+            normalized.FeatureContractVersions.Select(version => version.FeatureId));
+        Assert.Equal(
+            ParityFeatureRegistry.Current.Keys
+                .Append("custom.feature")
+                .OrderBy(featureId => featureId, StringComparer.Ordinal),
+            normalized.FeatureContractVersions.Select(version => version.FeatureId));
     }
 }
