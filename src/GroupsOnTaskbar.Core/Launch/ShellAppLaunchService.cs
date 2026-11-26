@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using GroupsOnTaskbar.Core.Paths;
 using GroupsOnTaskbar.Core.Validation;
 
 namespace GroupsOnTaskbar.Core.Launch;
@@ -11,15 +12,15 @@ public sealed class ShellAppLaunchService(
 
     public LaunchResult Launch(string targetPath)
     {
-        if (!Path.IsPathFullyQualified(targetPath)
-            || !ShortcutTargetValidator.IsSupportedExtension(targetPath))
+        if (!WindowsTargetPathPolicy.TryNormalize(targetPath, out var normalizedTargetPath)
+            || !ShortcutTargetValidator.IsSupportedExtension(normalizedTargetPath))
         {
             return new(
                 LaunchStatus.LaunchFailed,
                 "This shortcut is not a supported .exe or .lnk target.");
         }
 
-        if (!_fileExists(targetPath))
+        if (!_fileExists(normalizedTargetPath))
         {
             return new(
                 LaunchStatus.TargetMissing,
@@ -28,7 +29,7 @@ public sealed class ShellAppLaunchService(
 
         try
         {
-            shellExecutor.Execute(targetPath);
+            shellExecutor.Execute(normalizedTargetPath);
             return new(LaunchStatus.Started);
         }
         catch (UnauthorizedAccessException)

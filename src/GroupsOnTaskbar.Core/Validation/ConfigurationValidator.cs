@@ -1,6 +1,6 @@
 using System.Collections.Generic;
-using System.IO;
 using GroupsOnTaskbar.Core.Models;
+using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.Core.Validation;
 
@@ -94,20 +94,8 @@ public static class ConfigurationValidator
     {
         normalizedPath = string.Empty;
 
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !ShortcutTargetValidator.IsSupportedExtension(path))
-        {
-            return false;
-        }
-
-        try
-        {
-            normalizedPath = Path.GetFullPath(path);
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        return WindowsTargetPathPolicy.TryNormalize(path, out normalizedPath)
+            && ShortcutTargetValidator.IsSupportedExtension(normalizedPath);
     }
 
     private static void ValidateName(

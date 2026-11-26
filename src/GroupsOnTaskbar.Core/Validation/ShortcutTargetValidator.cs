@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.Core.Validation;
 
@@ -22,25 +23,14 @@ public static class ShortcutTargetValidator
         IEnumerable<string> existingPaths,
         Func<string, bool> fileExists)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        if (!WindowsTargetPathPolicy.TryNormalize(path, out var normalizedPath))
         {
             return [new ValidationIssue("targetPath", "The selected target must use an absolute path.")];
         }
 
-        if (!IsSupportedExtension(path))
+        if (!IsSupportedExtension(normalizedPath))
         {
             return [new ValidationIssue("targetPath", "Only .exe and .lnk targets are supported.")];
-        }
-
-        string normalizedPath;
-
-        try
-        {
-            normalizedPath = Path.GetFullPath(path);
-        }
-        catch (Exception)
-        {
-            return [new ValidationIssue("targetPath", "The selected target must use an absolute path.")];
         }
 
         if (!fileExists(normalizedPath))
@@ -50,20 +40,9 @@ public static class ShortcutTargetValidator
 
         foreach (var existingPath in existingPaths)
         {
-            if (string.IsNullOrWhiteSpace(existingPath) || !Path.IsPathFullyQualified(existingPath))
+            if (WindowsTargetPathPolicy.AreEqual(existingPath, normalizedPath))
             {
-                continue;
-            }
-
-            try
-            {
-                if (string.Equals(Path.GetFullPath(existingPath), normalizedPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    return [new ValidationIssue("targetPath", "The selected target is already in this group.")];
-                }
-            }
-            catch (Exception)
-            {
+                return [new ValidationIssue("targetPath", "The selected target is already in this group.")];
             }
         }
 

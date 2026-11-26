@@ -1,4 +1,5 @@
 using GroupsOnTaskbar.Core.Models;
+using GroupsOnTaskbar.Core.Paths;
 using GroupsOnTaskbar.Core.Validation;
 
 namespace GroupsOnTaskbar.Core.Configuration;
@@ -154,7 +155,12 @@ public sealed class ConfigurationEditor
                 nameof(targetPath));
         }
 
-        return Path.GetFullPath(targetPath);
+        if (!WindowsTargetPathPolicy.TryNormalize(targetPath, out var normalizedTargetPath))
+        {
+            throw new ArgumentException("The selected target must use an absolute path.", nameof(targetPath));
+        }
+
+        return normalizedTargetPath;
     }
 
     private static string ValidateAndTrimName(string value, int maximumLength, string paramName, string label)

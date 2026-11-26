@@ -71,7 +71,7 @@ public sealed class ConfigurationEditorTests
         Assert.Equal([0, 1], group.Shortcuts.Select(shortcut => shortcut.SortOrder));
         Assert.Equal(addedShortcutId, group.Shortcuts[1].Id);
         Assert.Equal("Tool B", group.Shortcuts[1].DisplayName);
-        Assert.Equal(Path.GetFullPath(@"C:\Apps\Folder\..\ToolB.exe"), group.Shortcuts[1].TargetPath);
+        Assert.Equal(@"C:\Apps\ToolB.exe", group.Shortcuts[1].TargetPath);
         AssertValid(editor);
 
         var duplicate = Assert.Throws<ArgumentException>(() =>
@@ -115,7 +115,7 @@ public sealed class ConfigurationEditorTests
         var snapshot = editor.Snapshot;
         var updatedShortcut = snapshot.Groups[0].Shortcuts.Single(shortcut => shortcut.Id == firstShortcutId);
         Assert.Equal("Tool A Updated", updatedShortcut.DisplayName);
-        Assert.Equal(Path.GetFullPath(@"c:\apps\toola.exe"), updatedShortcut.TargetPath);
+        Assert.Equal(@"c:\apps\toola.exe", updatedShortcut.TargetPath);
         AssertValid(editor);
 
         var unsupported = Assert.Throws<ArgumentException>(() =>
