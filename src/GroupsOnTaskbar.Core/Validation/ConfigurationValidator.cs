@@ -18,6 +18,8 @@ public static class ConfigurationValidator
         "AUX",
         "NUL",
         "CLOCK$",
+        "CONIN$",
+        "CONOUT$",
         "COM1",
         "COM2",
         "COM3",

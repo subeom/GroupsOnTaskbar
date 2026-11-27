@@ -461,6 +461,12 @@ public sealed class ConfigurationValidatorTests
     [InlineData("AUX.lnk")]
     [InlineData("NUL.lnk")]
     [InlineData("CLOCK$.lnk")]
+    [InlineData("CONIN$.lnk")]
+    [InlineData("conin$.lnk")]
+    [InlineData("CONOUT$.lnk")]
+    [InlineData("conout$.lnk")]
+    [InlineData("conin$.backup.lnk")]
+    [InlineData("CONOUT$.backup.lnk")]
     [InlineData("COM1.lnk")]
     [InlineData("COM9.lnk")]
     [InlineData("LPT1.lnk")]
@@ -540,6 +546,8 @@ public sealed class ConfigurationValidatorTests
     [InlineData("Work.LNK")]
     [InlineData("COM¹x.lnk")]
     [InlineData("Work.COM¹.lnk")]
+    [InlineData("CONIN$-console.lnk")]
+    [InlineData("Work.CONOUT$.lnk")]
     public void Validate_WhenEntryFileNameIsValid_ReturnsNoEntryFileNameIssue(string entryFileName)
     {
         var group = new AppGroup(
