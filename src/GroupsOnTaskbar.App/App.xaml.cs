@@ -22,7 +22,9 @@ public partial class App : Application
     private IGroupStore? _groupStore;
     private StartupConfigurationLoader? _startupConfigurationLoader;
     private IAppLogger? _logger;
+    private readonly SemaphoreSlim _configurationLoadGate = new(1, 1);
     private bool _isActivationHandlerRegistered;
+    private bool _isExiting;
     private LauncherConfiguration _currentConfiguration = LauncherConfiguration.Empty;
 
     public App()
@@ -104,78 +106,94 @@ public partial class App : Application
 
     private async Task<bool> LoadLauncherConfigurationAsync(LauncherConfiguration? configuration = null)
     {
-        if (_launcherViewModel is null || _startupConfigurationLoader is null)
+        await _configurationLoadGate.WaitAsync();
+        try
         {
-            return false;
-        }
-
-        if (configuration is null)
-        {
-            try
+            if (_isExiting
+                || _launcherViewModel is null
+                || _startupConfigurationLoader is null)
             {
-                var loadResult = await _startupConfigurationLoader.LoadAsync();
-                if (loadResult.Status == StartupConfigurationLoadStatus.Loaded)
-                {
-                    configuration = loadResult.Configuration ?? LauncherConfiguration.Empty;
-                }
-                else if (loadResult.Recovery is not null)
-                {
-                    StartupConfigurationRecoveryResult recoveryResult;
-
-                    try
-                    {
-                        recoveryResult = await ShowCorruptSettingsDialogAsync(loadResult.Recovery);
-                    }
-                    catch (Exception exception)
-                    {
-                        if (_logger is not null)
-                        {
-                            await _logger.WriteAsync(nameof(App), exception);
-                        }
-
-                        await ShowStartupRecoveryFailureDialogAsync(exception);
-                        Application.Current.Exit();
-                        return false;
-                    }
-
-                    if (recoveryResult.Choice == StartupConfigurationRecoveryChoice.Exit)
-                    {
-                        Application.Current.Exit();
-                        return false;
-                    }
-
-                    configuration = recoveryResult.Configuration ?? LauncherConfiguration.Empty;
-
-                    if (_logger is not null)
-                    {
-                        await _logger.WriteAsync(
-                            nameof(App),
-                            $"Backed up corrupt settings to '{recoveryResult.BackupPath}'.");
-                    }
-                }
-            }
-            catch (Exception exception)
-            {
-                if (_logger is not null)
-                {
-                    await _logger.WriteAsync(nameof(App), exception);
-                }
-
-                await ShowStartupLoadFailureDialogAsync(exception);
-                Application.Current.Exit();
                 return false;
             }
+
+            if (configuration is null)
+            {
+                try
+                {
+                    var loadResult = await _startupConfigurationLoader.LoadAsync();
+                    if (loadResult.Status == StartupConfigurationLoadStatus.Loaded)
+                    {
+                        configuration = loadResult.Configuration ?? LauncherConfiguration.Empty;
+                    }
+                    else if (loadResult.Recovery is not null)
+                    {
+                        StartupConfigurationRecoveryResult recoveryResult;
+
+                        try
+                        {
+                            recoveryResult = await ShowCorruptSettingsDialogAsync(loadResult.Recovery);
+                        }
+                        catch (Exception exception)
+                        {
+                            if (_logger is not null)
+                            {
+                                await _logger.WriteAsync(nameof(App), exception);
+                            }
+
+                            await ShowStartupRecoveryFailureDialogAsync(exception);
+                            RequestExit();
+                            return false;
+                        }
+
+                        if (recoveryResult.Choice == StartupConfigurationRecoveryChoice.Exit)
+                        {
+                            RequestExit();
+                            return false;
+                        }
+
+                        configuration = recoveryResult.Configuration ?? LauncherConfiguration.Empty;
+
+                        if (_logger is not null)
+                        {
+                            await _logger.WriteAsync(
+                                nameof(App),
+                                $"Backed up corrupt settings to '{recoveryResult.BackupPath}'.");
+                        }
+                    }
+                }
+                catch (Exception exception)
+                {
+                    if (_logger is not null)
+                    {
+                        await _logger.WriteAsync(nameof(App), exception);
+                    }
+
+                    await ShowStartupLoadFailureDialogAsync(exception);
+                    RequestExit();
+                    return false;
+                }
+            }
+
+            configuration ??= LauncherConfiguration.Empty;
+            _currentConfiguration = configuration;
+            var previousSelectedGroupId = _launcherViewModel.SelectedGroup?.Id;
+            var presentation = await Task.Run(
+                () => LauncherPresentationBuilder.Create(configuration, previousSelectedGroupId),
+                CancellationToken.None);
+
+            await _launcherViewModel.LoadAsync(presentation);
+            return true;
         }
+        finally
+        {
+            _configurationLoadGate.Release();
+        }
+    }
 
-        configuration ??= LauncherConfiguration.Empty;
-        _currentConfiguration = configuration;
-        var previousSelectedGroupId = _launcherViewModel.SelectedGroup?.Id;
-        var presentation = await Task.Run(
-            () => LauncherPresentationBuilder.Create(configuration, previousSelectedGroupId),
-            CancellationToken.None);
-
-        await _launcherViewModel.LoadAsync(presentation);
-        return true;
+    private void RequestExit()
+    {
+        _isExiting = true;
+        Application.Current.Exit();
     }
 
     private async Task<StartupConfigurationRecoveryResult> ShowCorruptSettingsDialogAsync(
