@@ -426,11 +426,21 @@ public sealed class ShellAppLaunchServiceTests
     private static LaunchResult LaunchResultOf(
         LaunchStatus status,
         int? nativeErrorCode = null,
-        string? userMessage = null)
+        string? userMessage = null,
+        int? processId = null,
+        DateTimeOffset? confirmedAtUtc = null)
         => new(
             status,
-            ProcessId: null,
-            NativeErrorCode: nativeErrorCode,
+            ProcessId: processId,
+            NativeErrorCode: status switch
+            {
+                LaunchStatus.AccessDenied => 5,
+                LaunchStatus.ElevationRequired => 740,
+                _ => nativeErrorCode
+            },
             UserMessage: userMessage,
-            ConfirmedAtUtc: null);
+            ConfirmedAtUtc: status is LaunchStatus.Started
+                    or LaunchStatus.ActivatedExisting
+                ? confirmedAtUtc ?? DateTimeOffset.UtcNow
+                : confirmedAtUtc);
 }

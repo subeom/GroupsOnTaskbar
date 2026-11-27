@@ -97,20 +97,14 @@ public sealed class ShellAppLaunchService(
         {
             ShellExecutionStatus.Started
                 when receipt.ProcessId is > 0 && receipt.NativeErrorCode is null
-                => new LaunchResult(
+                => ConfirmedLaunchResultOf(
                     LaunchStatus.Started,
-                    receipt.ProcessId,
-                    null,
-                    null,
-                    DateTimeOffset.UtcNow),
+                    receipt.ProcessId),
             ShellExecutionStatus.ActivatedExisting
                 when receipt.ProcessId is null && receipt.NativeErrorCode is null
-                => new LaunchResult(
+                => ConfirmedLaunchResultOf(
                     LaunchStatus.ActivatedExisting,
-                    null,
-                    null,
-                    null,
-                    DateTimeOffset.UtcNow),
+                    null),
             ShellExecutionStatus.AcceptedUnconfirmed
                 when receipt.ProcessId is null && receipt.NativeErrorCode is null
                 => new LaunchResult(LaunchStatus.AcceptedUnconfirmed),
@@ -146,7 +140,22 @@ public sealed class ShellAppLaunchService(
         => new(
             status,
             ProcessId: null,
-            NativeErrorCode: nativeErrorCode,
+            NativeErrorCode: status switch
+            {
+                LaunchStatus.AccessDenied => 5,
+                LaunchStatus.ElevationRequired => 740,
+                _ => nativeErrorCode
+            },
             UserMessage: userMessage,
             ConfirmedAtUtc: null);
+
+    private static LaunchResult ConfirmedLaunchResultOf(
+        LaunchStatus status,
+        int? processId)
+        => new(
+            status,
+            ProcessId: processId,
+            NativeErrorCode: null,
+            UserMessage: null,
+            ConfirmedAtUtc: DateTimeOffset.UtcNow);
 }
