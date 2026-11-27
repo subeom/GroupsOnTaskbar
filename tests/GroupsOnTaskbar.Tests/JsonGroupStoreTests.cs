@@ -269,6 +269,48 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task BackupAndReset_WhenPublishedBackupFailsVerification_DoesNotResetOriginal()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json\n"u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        string? publishedBackupPath = null;
+        var publishedBackupMatchedOriginal = false;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeBackupVerification = backupPath =>
+            {
+                publishedBackupPath = backupPath;
+                publishedBackupMatchedOriginal =
+                    File.ReadAllBytes(backupPath).SequenceEqual(originalBytes);
+                using var stream = new FileStream(
+                    backupPath,
+                    FileMode.Append,
+                    FileAccess.Write,
+                    FileShare.None);
+                stream.WriteByte(0);
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            hooks);
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+        var state = await store.LoadStateAsync();
+
+        Assert.True(publishedBackupMatchedOriginal);
+        Assert.NotNull(publishedBackupPath);
+        Assert.True(File.Exists(publishedBackupPath));
+        Assert.Contains("backup length", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+        Assert.Null(state.Configuration);
+    }
+
+    [Fact]
     public async Task SaveAsync_OnAtomicWriteFailure_RetainsPreviousBytesAndRemovesTemporaryFile()
     {
         using var temporaryDirectory = new TemporaryDirectory();
@@ -285,6 +327,58 @@ public sealed class JsonGroupStoreTests
 
         Assert.Equal(previousBytes, await File.ReadAllBytesAsync(settingsPath));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenMoveFails_RetainsPreviousSettingsAndCleansTemporaryFile()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var previousConfiguration = CreateConfiguration();
+        var initialStore = new JsonGroupStore(temporaryDirectory.Path);
+        await initialStore.SaveAsync(previousConfiguration);
+        var previousBytes = await File.ReadAllBytesAsync(settingsPath);
+        string? temporaryPath = null;
+        var temporaryFileExisted = false;
+        byte[]? temporaryBytes = null;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeMove = (candidatePath, destinationPath) =>
+            {
+                if (!string.Equals(destinationPath, settingsPath, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                temporaryPath = candidatePath;
+                temporaryFileExisted = File.Exists(candidatePath);
+                try
+                {
+                    temporaryBytes = File.ReadAllBytes(candidatePath);
+                }
+                catch (IOException)
+                {
+                }
+
+                throw new IOException("Injected failure while publishing settings.");
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            timeProvider: null,
+            testHooks: hooks);
+        var replacement = previousConfiguration with { ShowAttentionBadge = false };
+
+        await Assert.ThrowsAsync<IOException>(() => store.SaveAsync(replacement));
+        var loaded = await store.LoadAsync();
+
+        Assert.NotNull(temporaryPath);
+        Assert.True(temporaryFileExisted);
+        Assert.NotNull(temporaryBytes);
+        Assert.NotEmpty(temporaryBytes);
+        Assert.Equal(previousBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equivalent(ConfigurationValidator.Normalize(previousConfiguration), loaded);
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, ".*.tmp"));
     }
 
     [Fact]

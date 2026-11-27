@@ -17,16 +17,26 @@ public sealed class JsonGroupStore : IGroupStore
     private readonly string _rootPath;
     private readonly string _settingsPath;
     private readonly TimeProvider _timeProvider;
+    private readonly JsonGroupStoreTestHooks? _testHooks;
 
     public const string SettingsFileName = "settings-v1.json";
 
     public JsonGroupStore(string rootPath, TimeProvider? timeProvider = null)
+        : this(rootPath, timeProvider, testHooks: null)
+    {
+    }
+
+    internal JsonGroupStore(
+        string rootPath,
+        TimeProvider? timeProvider,
+        JsonGroupStoreTestHooks? testHooks)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
 
         _rootPath = rootPath;
         _settingsPath = Path.Combine(rootPath, SettingsFileName);
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _testHooks = testHooks;
     }
 
     public async Task<LauncherConfiguration> LoadAsync(
@@ -233,6 +243,7 @@ public sealed class JsonGroupStore : IGroupStore
             originalBytes,
             overwrite: false,
             cancellationToken).ConfigureAwait(false);
+        _testHooks?.BeforeBackupVerification?.Invoke(backupPath);
         await VerifyBackupAsync(
             backupPath,
             originalBytes,
@@ -270,6 +281,7 @@ public sealed class JsonGroupStore : IGroupStore
                 stream.Flush(flushToDisk: true);
             }
 
+            _testHooks?.BeforeMove?.Invoke(temporaryPath, destinationPath);
             File.Move(temporaryPath, destinationPath, overwrite);
         }
         finally
@@ -301,6 +313,7 @@ public sealed class JsonGroupStore : IGroupStore
                 stream.Flush(flushToDisk: true);
             }
 
+            _testHooks?.BeforeMove?.Invoke(temporaryPath, destinationPath);
             File.Move(temporaryPath, destinationPath, overwrite);
         }
         finally
