@@ -684,6 +684,200 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Fact]
+    public void CalculateForViewport_SixteenItemBottomHover_WidthBoundary_DoesNotContract()
+    {
+        const double priorWidthDip = 400;
+        const double laterWidthDip = 400.001;
+        const double availableHeightDip = 340;
+        const double toleranceDip = 1e-8;
+        var prior = FanLayoutCalculator.CalculateForViewport(
+            16,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            priorWidthDip,
+            availableHeightDip);
+        var later = FanLayoutCalculator.CalculateForViewport(
+            16,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            laterWidthDip,
+            availableHeightDip);
+
+        AssertViewportFit(
+            prior,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            16,
+            priorWidthDip,
+            availableHeightDip);
+        AssertViewportFit(
+            later,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            16,
+            laterWidthDip,
+            availableHeightDip);
+        Assert.True(
+            later.Items[0].IconSizeDip + toleranceDip >= prior.Items[0].IconSizeDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} reduced icon size from " +
+            $"{prior.Items[0].IconSizeDip:0.###} to " +
+            $"{later.Items[0].IconSizeDip:0.###} DIP.");
+        Assert.True(
+            later.VisualWidthDip + toleranceDip >= prior.VisualWidthDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} contracted width from " +
+            $"{prior.VisualWidthDip:0.########} to " +
+            $"{later.VisualWidthDip:0.########} DIP.");
+        Assert.True(
+            later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} contracted height from " +
+            $"{prior.VisualHeightDip:0.########} to " +
+            $"{later.VisualHeightDip:0.########} DIP.");
+    }
+
+    [Theory]
+    [InlineData(339.99)]
+    [InlineData(340)]
+    [InlineData(340.01)]
+    public void CalculateForViewport_SixteenItemBottomHover_WidthSweep_DoesNotContract(
+        double availableHeightDip)
+    {
+        const double toleranceDip = 1e-8;
+        FanLayoutResult? previous = null;
+
+        foreach (var availableWidthDip in new[] { 399.99, 400, 400.001, 400.01 })
+        {
+            var result = FanLayoutCalculator.CalculateForViewport(
+                16,
+                TaskbarEdge.Bottom,
+                LabelDisplayMode.HoverOrFocus,
+                availableWidthDip,
+                availableHeightDip);
+
+            AssertViewportFit(
+                result,
+                LabelDisplayMode.HoverOrFocus,
+                TaskbarEdge.Bottom,
+                16,
+                availableWidthDip,
+                availableHeightDip);
+
+            if (previous is not null)
+            {
+                Assert.True(
+                    result.Items[0].IconSizeDip + toleranceDip >= previous.Items[0].IconSizeDip,
+                    $"Growing width at height {availableHeightDip:0.###} reduced icon size " +
+                    $"from {previous.Items[0].IconSizeDip:0.###} to " +
+                    $"{result.Items[0].IconSizeDip:0.###} DIP.");
+                Assert.True(
+                    result.VisualWidthDip + toleranceDip >= previous.VisualWidthDip,
+                    $"Growing width at height {availableHeightDip:0.###} contracted width " +
+                    $"from {previous.VisualWidthDip:0.########} to " +
+                    $"{result.VisualWidthDip:0.########} DIP.");
+                Assert.True(
+                    result.VisualHeightDip + toleranceDip >= previous.VisualHeightDip,
+                    $"Growing width at height {availableHeightDip:0.###} contracted height " +
+                    $"from {previous.VisualHeightDip:0.########} to " +
+                    $"{result.VisualHeightDip:0.########} DIP.");
+            }
+
+            previous = result;
+        }
+    }
+
+    [Theory]
+    [InlineData(399.99)]
+    [InlineData(400)]
+    [InlineData(400.001)]
+    [InlineData(400.01)]
+    public void CalculateForViewport_SixteenItemBottomHover_HeightSweep_DoesNotContract(
+        double availableWidthDip)
+    {
+        const double toleranceDip = 1e-8;
+        FanLayoutResult? previous = null;
+
+        foreach (var availableHeightDip in new[] { 339.99, 340, 340.01 })
+        {
+            var result = FanLayoutCalculator.CalculateForViewport(
+                16,
+                TaskbarEdge.Bottom,
+                LabelDisplayMode.HoverOrFocus,
+                availableWidthDip,
+                availableHeightDip);
+
+            AssertViewportFit(
+                result,
+                LabelDisplayMode.HoverOrFocus,
+                TaskbarEdge.Bottom,
+                16,
+                availableWidthDip,
+                availableHeightDip);
+
+            if (previous is not null)
+            {
+                Assert.True(
+                    result.Items[0].IconSizeDip + toleranceDip >= previous.Items[0].IconSizeDip,
+                    $"Growing height at width {availableWidthDip:0.###} reduced icon size " +
+                    $"from {previous.Items[0].IconSizeDip:0.###} to " +
+                    $"{result.Items[0].IconSizeDip:0.###} DIP.");
+                Assert.True(
+                    result.VisualWidthDip + toleranceDip >= previous.VisualWidthDip,
+                    $"Growing height at width {availableWidthDip:0.###} contracted width " +
+                    $"from {previous.VisualWidthDip:0.########} to " +
+                    $"{result.VisualWidthDip:0.########} DIP.");
+                Assert.True(
+                    result.VisualHeightDip + toleranceDip >= previous.VisualHeightDip,
+                    $"Growing height at width {availableWidthDip:0.###} contracted height " +
+                    $"from {previous.VisualHeightDip:0.########} to " +
+                    $"{result.VisualHeightDip:0.########} DIP.");
+            }
+
+            previous = result;
+        }
+    }
+
+    [Fact]
+    public void CalculateForViewport_SixteenItemBottomHover_AllowsDominatingIconPromotion()
+    {
+        const double availableHeightDip = 320;
+        const double toleranceDip = 1e-8;
+        var prior = FanLayoutCalculator.CalculateForViewport(
+            16,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip: 380,
+            availableHeightDip);
+        var promoted = FanLayoutCalculator.CalculateForViewport(
+            16,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip: 390,
+            availableHeightDip);
+
+        AssertViewportFit(
+            prior,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            16,
+            380,
+            availableHeightDip);
+        AssertViewportFit(
+            promoted,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            16,
+            390,
+            availableHeightDip);
+        Assert.True(
+            promoted.Items[0].IconSizeDip > prior.Items[0].IconSizeDip,
+            "A componentwise-dominating larger icon candidate should be promoted.");
+        Assert.True(promoted.VisualWidthDip + toleranceDip >= prior.VisualWidthDip);
+        Assert.True(promoted.VisualHeightDip + toleranceDip >= prior.VisualHeightDip);
+    }
+
+    [Fact]
     public void CalculateForViewport_EightItemBottomHidden_WidthBoundary_DoesNotCollapseHeight()
     {
         const double priorWidthDip = 560.687;
@@ -724,12 +918,18 @@ public sealed class FanLayoutCalculatorTests
             8,
             laterWidthDip,
             availableHeightDip);
-        Assert.All(
-            prior.Items,
-            item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
-        Assert.All(
-            later.Items,
-            item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
+        Assert.True(
+            later.Items[0].IconSizeDip + toleranceDip >= prior.Items[0].IconSizeDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} reduced icon size from " +
+            $"{prior.Items[0].IconSizeDip:0.###} to " +
+            $"{later.Items[0].IconSizeDip:0.###} DIP.");
+        Assert.True(
+            later.VisualWidthDip + toleranceDip >= prior.VisualWidthDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} collapsed width from " +
+            $"{prior.VisualWidthDip:0.########} to " +
+            $"{later.VisualWidthDip:0.########} DIP.");
         Assert.True(
             later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
             $"Growing width from {priorWidthDip:0.###} to " +

@@ -22,6 +22,7 @@ public static class FanLayoutCalculator
     private const int CompactTierBracketDoublings = 32;
     private const double AxisCoefficientEpsilon = 1e-12;
     private const double CollisionClearanceDip = 1e-7;
+    private const double ComponentwiseDominanceToleranceDip = 1e-9;
 
     private const double EmptyNoticeCardWidthDip = 240;
     private const double EmptyNoticeCardHeightDip = 96;
@@ -86,11 +87,12 @@ public static class FanLayoutCalculator
                 noticeCard);
         }
 
-        FanLayoutResult? minimumLayout = null;
+        FanLayoutResult? selectedLayout = null;
+        FanLayoutResult? nominalDefaultLayout = null;
 
-        for (var iconSize = DefaultIconSizeDip;
-             iconSize >= MinimumIconSizeDip;
-             iconSize--)
+        for (var iconSize = MinimumIconSizeDip;
+             iconSize <= DefaultIconSizeDip;
+             iconSize++)
         {
             var nominalLayout = CalculateForNominalIconSize(
                 itemCount,
@@ -109,51 +111,70 @@ public static class FanLayoutCalculator
                     labelMode,
                     iconSize);
 
-            if (FitsViewport(
+            if (iconSize == DefaultIconSizeDip)
+            {
+                nominalDefaultLayout = nominalLayout;
+            }
+
+            if (!FitsViewport(
                     fittingLayout,
                     availableWidthDip,
                     availableHeightDip)
-                && TryCalculateMaximumExpansion(
+                || !TryCalculateMaximumExpansion(
                     fittingLayout,
                     nominalLayout,
                     out var maximumExpansion))
             {
-                fittingLayout = MaximizeViewportExpansion(
-                    fittingLayout,
-                    labelMode,
-                    edge,
-                    availableWidthDip,
-                    availableHeightDip,
-                    maximumExpansion);
-
-                if (iconSize == DefaultIconSizeDip
-                    && FitsViewport(
-                        nominalLayout,
-                        availableWidthDip,
-                        availableHeightDip)
-                    && ComponentwiseDominates(
-                        nominalLayout,
-                        fittingLayout))
+                if (iconSize == MinimumIconSizeDip)
                 {
-                    return nominalLayout;
+                    throw CreateViewportFitException(
+                        itemCount,
+                        edge,
+                        labelMode,
+                        availableWidthDip,
+                        availableHeightDip,
+                        fittingLayout);
                 }
 
-                return fittingLayout;
+                continue;
             }
 
-            if (iconSize == MinimumIconSizeDip)
+            var expandedLayout = MaximizeViewportExpansion(
+                fittingLayout,
+                labelMode,
+                edge,
+                availableWidthDip,
+                availableHeightDip,
+                maximumExpansion);
+
+            if (selectedLayout is null
+                || ComponentwiseDominates(
+                    expandedLayout,
+                    selectedLayout))
             {
-                minimumLayout = fittingLayout;
+                selectedLayout = expandedLayout;
             }
         }
 
-        throw CreateViewportFitException(
-            itemCount,
-            edge,
-            labelMode,
-            availableWidthDip,
-            availableHeightDip,
-            minimumLayout ?? throw new InvalidOperationException("A minimum supported layout was not evaluated."));
+        if (selectedLayout is null)
+        {
+            throw new InvalidOperationException(
+                "The minimum supported layout did not establish a viewport candidate.");
+        }
+
+        if (nominalDefaultLayout is not null
+            && FitsViewport(
+                nominalDefaultLayout,
+                availableWidthDip,
+                availableHeightDip)
+            && ComponentwiseDominates(
+                nominalDefaultLayout,
+                selectedLayout))
+        {
+            return nominalDefaultLayout;
+        }
+
+        return selectedLayout;
     }
 
     private static FanLayoutResult MaximizeViewportExpansion(
@@ -255,11 +276,15 @@ public static class FanLayoutCalculator
     }
 
     private static bool ComponentwiseDominates(
-        FanLayoutResult nominalLayout,
-        FanLayoutResult candidateLayout)
+        FanLayoutResult candidateLayout,
+        FanLayoutResult selectedLayout)
     {
-        return nominalLayout.VisualWidthDip >= candidateLayout.VisualWidthDip
-            && nominalLayout.VisualHeightDip >= candidateLayout.VisualHeightDip;
+        return candidateLayout.VisualWidthDip
+                + ComponentwiseDominanceToleranceDip
+                >= selectedLayout.VisualWidthDip
+            && candidateLayout.VisualHeightDip
+                + ComponentwiseDominanceToleranceDip
+                >= selectedLayout.VisualHeightDip;
     }
 
     private static FanLayoutResult CalculateForNominalIconSize(
