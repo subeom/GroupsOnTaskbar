@@ -2,23 +2,53 @@ namespace GroupsOnTaskbar.Core.Presentation;
 
 public sealed record LauncherPresentation
 {
+    private IReadOnlyList<GroupPresentation> _groups = null!;
+
     public LauncherPresentation(
         IReadOnlyList<GroupPresentation> Groups,
         Guid? SelectedGroupId)
     {
         ArgumentNullException.ThrowIfNull(Groups);
 
-        this.Groups = Array.AsReadOnly(Groups.ToArray());
+        this.Groups = Groups;
         this.SelectedGroupId = SelectedGroupId;
     }
 
-    public IReadOnlyList<GroupPresentation> Groups { get; }
+    public IReadOnlyList<GroupPresentation> Groups
+    {
+        get => _groups;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _groups = Array.AsReadOnly(value.ToArray());
+        }
+    }
 
     public Guid? SelectedGroupId { get; init; }
 
     public GroupPresentation? SelectedGroup => Groups.FirstOrDefault(group => group.Id == SelectedGroupId);
 
     public bool HasShortcuts => SelectedGroup?.Shortcuts.Count > 0;
+
+    public bool Equals(LauncherPresentation? other)
+    {
+        return ReferenceEquals(this, other)
+            || (other is not null
+                && Groups.SequenceEqual(other.Groups)
+                && SelectedGroupId == other.SelectedGroupId);
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        foreach (var group in Groups)
+        {
+            hash.Add(group);
+        }
+
+        hash.Add(SelectedGroupId);
+        return hash.ToHashCode();
+    }
 
     public void Deconstruct(
         out IReadOnlyList<GroupPresentation> Groups,
@@ -31,6 +61,16 @@ public sealed record LauncherPresentation
 
 public sealed record GroupPresentation
 {
+    private IReadOnlyList<ShortcutPresentation> _shortcuts = null!;
+
+    public GroupPresentation(
+        Guid Id,
+        string Name,
+        IReadOnlyList<ShortcutPresentation> Shortcuts)
+        : this(Id, Name, string.Empty, Shortcuts)
+    {
+    }
+
     public GroupPresentation(
         Guid Id,
         string Name,
@@ -42,7 +82,7 @@ public sealed record GroupPresentation
         this.Id = Id;
         this.Name = Name;
         this.EntryFileName = EntryFileName;
-        this.Shortcuts = Array.AsReadOnly(Shortcuts.ToArray());
+        this.Shortcuts = Shortcuts;
     }
 
     public Guid Id { get; init; }
@@ -51,7 +91,49 @@ public sealed record GroupPresentation
 
     public string EntryFileName { get; init; }
 
-    public IReadOnlyList<ShortcutPresentation> Shortcuts { get; }
+    public IReadOnlyList<ShortcutPresentation> Shortcuts
+    {
+        get => _shortcuts;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _shortcuts = Array.AsReadOnly(value.ToArray());
+        }
+    }
+
+    public bool Equals(GroupPresentation? other)
+    {
+        return ReferenceEquals(this, other)
+            || (other is not null
+                && Id == other.Id
+                && Name == other.Name
+                && EntryFileName == other.EntryFileName
+                && Shortcuts.SequenceEqual(other.Shortcuts));
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Id);
+        hash.Add(Name);
+        hash.Add(EntryFileName);
+        foreach (var shortcut in Shortcuts)
+        {
+            hash.Add(shortcut);
+        }
+
+        return hash.ToHashCode();
+    }
+
+    public void Deconstruct(
+        out Guid Id,
+        out string Name,
+        out IReadOnlyList<ShortcutPresentation> Shortcuts)
+    {
+        Id = this.Id;
+        Name = this.Name;
+        Shortcuts = this.Shortcuts;
+    }
 
     public void Deconstruct(
         out Guid Id,

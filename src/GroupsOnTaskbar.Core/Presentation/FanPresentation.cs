@@ -23,6 +23,9 @@ public sealed record FanItemPresentation(
 
 public sealed record FanPresentation
 {
+    private IReadOnlyList<FanItemPresentation> _items = null!;
+    private IReadOnlyList<FanItemPlacement> _itemPlacements = null!;
+
     public FanPresentation(
         Guid GroupId,
         string GroupName,
@@ -36,8 +39,8 @@ public sealed record FanPresentation
 
         this.GroupId = GroupId;
         this.GroupName = GroupName;
-        this.Items = Array.AsReadOnly(Items.ToArray());
-        this.ItemPlacements = Array.AsReadOnly(ItemPlacements.ToArray());
+        this.Items = Items;
+        this.ItemPlacements = ItemPlacements;
         this.LabelDisplayMode = LabelDisplayMode;
         this.NoticeCardRequired = NoticeCardRequired;
     }
@@ -46,13 +49,61 @@ public sealed record FanPresentation
 
     public string GroupName { get; init; }
 
-    public IReadOnlyList<FanItemPresentation> Items { get; }
+    public IReadOnlyList<FanItemPresentation> Items
+    {
+        get => _items;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _items = Array.AsReadOnly(value.ToArray());
+        }
+    }
 
-    public IReadOnlyList<FanItemPlacement> ItemPlacements { get; }
+    public IReadOnlyList<FanItemPlacement> ItemPlacements
+    {
+        get => _itemPlacements;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _itemPlacements = Array.AsReadOnly(value.ToArray());
+        }
+    }
 
     public LabelDisplayMode LabelDisplayMode { get; init; }
 
     public bool NoticeCardRequired { get; init; }
+
+    public bool Equals(FanPresentation? other)
+    {
+        return ReferenceEquals(this, other)
+            || (other is not null
+                && GroupId == other.GroupId
+                && GroupName == other.GroupName
+                && Items.SequenceEqual(other.Items)
+                && ItemPlacements.SequenceEqual(other.ItemPlacements)
+                && LabelDisplayMode == other.LabelDisplayMode
+                && NoticeCardRequired == other.NoticeCardRequired);
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(GroupId);
+        hash.Add(GroupName);
+        foreach (var item in Items)
+        {
+            hash.Add(item);
+        }
+
+        foreach (var placement in ItemPlacements)
+        {
+            hash.Add(placement);
+        }
+
+        hash.Add(LabelDisplayMode);
+        hash.Add(NoticeCardRequired);
+        return hash.ToHashCode();
+    }
 
     public void Deconstruct(
         out Guid GroupId,

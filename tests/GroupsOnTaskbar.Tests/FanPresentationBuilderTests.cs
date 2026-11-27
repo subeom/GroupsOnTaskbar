@@ -288,10 +288,110 @@ public sealed class FanPresentationBuilderTests
             Assert.IsAssignableFrom<IList<FanItemPlacement>>(presentation.ItemPlacements);
         Assert.Throws<NotSupportedException>(() => exposedItems[0] = replacementItem);
         Assert.Throws<NotSupportedException>(() => exposedPlacements[0] = replacementPlacement);
-        Assert.Null(
-            typeof(FanPresentation).GetProperty(nameof(FanPresentation.Items))!.SetMethod);
-        Assert.Null(
-            typeof(FanPresentation).GetProperty(nameof(FanPresentation.ItemPlacements))!.SetMethod);
+    }
+
+    [Fact]
+    public void With_CollectionReplacementsSnapshotMutableListsAsReadOnlyLists()
+    {
+        var originalPlacement = new FanItemPlacement(0, 0, 0, 100, 32, 10, 20);
+        var replacementPlacement = new FanItemPlacement(1, 0, 15, 110, 32, 30, 40);
+        var originalItem = new FanItemPresentation(
+            Guid.NewGuid(),
+            "Original",
+            @"C:\Apps\Original.exe",
+            TargetAvailability.Available,
+            originalPlacement);
+        var replacementItem = originalItem with
+        {
+            DisplayName = "Replacement",
+            Placement = replacementPlacement
+        };
+        var items = new List<FanItemPresentation> { replacementItem };
+        var placements = new List<FanItemPlacement> { replacementPlacement };
+        var presentation = new FanPresentation(
+            Guid.NewGuid(),
+            "Work",
+            [originalItem],
+            [originalPlacement],
+            LabelDisplayMode.HoverOrFocus,
+            false);
+
+        var updated = presentation with
+        {
+            Items = items,
+            ItemPlacements = placements
+        };
+        items[0] = originalItem;
+        items.Add(originalItem);
+        placements[0] = originalPlacement;
+        placements.Add(originalPlacement);
+
+        Assert.Equal(replacementItem, Assert.Single(updated.Items));
+        Assert.Equal(replacementPlacement, Assert.Single(updated.ItemPlacements));
+        Assert.Equal(originalItem, Assert.Single(presentation.Items));
+        Assert.Equal(originalPlacement, Assert.Single(presentation.ItemPlacements));
+        Assert.IsType<System.Collections.ObjectModel.ReadOnlyCollection<FanItemPresentation>>(
+            updated.Items);
+        Assert.IsType<System.Collections.ObjectModel.ReadOnlyCollection<FanItemPlacement>>(
+            updated.ItemPlacements);
+
+        var exposedItems = Assert.IsAssignableFrom<IList<FanItemPresentation>>(updated.Items);
+        var exposedPlacements =
+            Assert.IsAssignableFrom<IList<FanItemPlacement>>(updated.ItemPlacements);
+        Assert.Throws<NotSupportedException>(() => exposedItems[0] = originalItem);
+        Assert.Throws<NotSupportedException>(
+            () => exposedPlacements[0] = originalPlacement);
+    }
+
+    [Fact]
+    public void FanPresentation_IndependentlyConstructedEquivalentSnapshotsAreEqual()
+    {
+        var groupId = Guid.NewGuid();
+        var firstItemId = Guid.NewGuid();
+        var secondItemId = Guid.NewGuid();
+        var firstPlacement = new FanItemPlacement(0, 0, 0, 100, 32, 10, 20);
+        var secondPlacement = new FanItemPlacement(1, 0, 15, 110, 32, 30, 40);
+
+        FanItemPresentation CreateItem(
+            Guid id,
+            string displayName,
+            string targetPath,
+            FanItemPlacement placement) =>
+            new(id, displayName, targetPath, TargetAvailability.Available, placement);
+
+        var first = new FanPresentation(
+            groupId,
+            "Work",
+            [
+                CreateItem(firstItemId, "One", @"C:\Apps\One.exe", firstPlacement),
+                CreateItem(secondItemId, "Two", @"C:\Apps\Two.exe", secondPlacement)
+            ],
+            [firstPlacement, secondPlacement],
+            LabelDisplayMode.HoverOrFocus,
+            true);
+        var second = new FanPresentation(
+            groupId,
+            "Work",
+            [
+                CreateItem(firstItemId, "One", @"C:\Apps\One.exe", firstPlacement),
+                CreateItem(secondItemId, "Two", @"C:\Apps\Two.exe", secondPlacement)
+            ],
+            [firstPlacement, secondPlacement],
+            LabelDisplayMode.HoverOrFocus,
+            true);
+        var reversed = new FanPresentation(
+            groupId,
+            "Work",
+            [second.Items[1], second.Items[0]],
+            [firstPlacement, secondPlacement],
+            LabelDisplayMode.HoverOrFocus,
+            true);
+        var changedScalar = second with { NoticeCardRequired = false };
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.NotEqual(first, reversed);
+        Assert.NotEqual(first, changedScalar);
     }
 
     [Fact]
@@ -317,6 +417,23 @@ public sealed class FanPresentationBuilderTests
                     null!,
                     LabelDisplayMode.HoverOrFocus,
                     false)).ParamName);
+    }
+
+    [Fact]
+    public void CollectionInitSetters_WhenValueIsNull_ThrowArgumentNullException()
+    {
+        var presentation = new FanPresentation(
+            Guid.NewGuid(),
+            "Work",
+            [],
+            [],
+            LabelDisplayMode.HoverOrFocus,
+            false);
+
+        Assert.Throws<ArgumentNullException>(
+            () => _ = presentation with { Items = null! });
+        Assert.Throws<ArgumentNullException>(
+            () => _ = presentation with { ItemPlacements = null! });
     }
 
     [Fact]
