@@ -206,56 +206,78 @@ public partial class App : Application
             return recovery.Exit();
         }
 
-        _mainWindow.AppWindow.Show();
-        _mainWindow.Activate();
-
-        var reasonsText = string.Join(
-            Environment.NewLine,
-            recovery.Reasons.Select(reason => $"• {reason}"));
-        var canBackUpAndReset = recovery.CanBackUpAndReset;
-        var dialogGuidance = canBackUpAndReset
-            ? "Taskbar Groups could not read its settings file. You can back up the unreadable file and start with empty settings, or exit the app."
-            : "Taskbar Groups could not read its settings file. The file must become readable before it can be backed up and reset. Make it readable, then restart the app to reload the settings, or exit the app.";
-
-        var dialog = new ContentDialog
+        var launcherWindowController = _launcherWindowController;
+        var previousSuppressDeactivationHide =
+            launcherWindowController?.SuppressDeactivationHide ?? false;
+        if (launcherWindowController is not null)
         {
-            Title = "Settings file cannot be read",
-            CloseButtonText = "Exit",
-            DefaultButton = canBackUpAndReset
-                ? ContentDialogButton.Primary
-                : ContentDialogButton.Close,
-            XamlRoot = _mainWindow.RootHost.XamlRoot,
-            Content = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = dialogGuidance,
-                        TextWrapping = TextWrapping.WrapWholeWords
-                    },
-                    new TextBlock
-                    {
-                        Text = $"Path: {recovery.SettingsPath}",
-                        TextWrapping = TextWrapping.WrapWholeWords
-                    },
-                    new TextBlock
-                    {
-                        Text = reasonsText,
-                        TextWrapping = TextWrapping.WrapWholeWords
-                    }
-                }
-            }
-        };
-
-        if (canBackUpAndReset)
-        {
-            dialog.PrimaryButtonText = "Back up and reset";
+            launcherWindowController.SuppressDeactivationHide = true;
         }
 
-        var result = await dialog.ShowAsync();
-        return canBackUpAndReset && result == ContentDialogResult.Primary
+        ContentDialogResult dialogResult;
+        bool canBackUpAndReset;
+        try
+        {
+            _mainWindow.AppWindow.Show();
+            _mainWindow.Activate();
+
+            var reasonsText = string.Join(
+                Environment.NewLine,
+                recovery.Reasons.Select(reason => $"• {reason}"));
+            canBackUpAndReset = recovery.CanBackUpAndReset;
+            var dialogGuidance = canBackUpAndReset
+                ? "Taskbar Groups could not read its settings file. You can back up the unreadable file and start with empty settings, or exit the app."
+                : "Taskbar Groups could not read its settings file. The file must become readable before it can be backed up and reset. Make it readable, then restart the app to reload the settings, or exit the app.";
+
+            var dialog = new ContentDialog
+            {
+                Title = "Settings file cannot be read",
+                CloseButtonText = "Exit",
+                DefaultButton = canBackUpAndReset
+                    ? ContentDialogButton.Primary
+                    : ContentDialogButton.Close,
+                XamlRoot = _mainWindow.RootHost.XamlRoot,
+                Content = new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = dialogGuidance,
+                            TextWrapping = TextWrapping.WrapWholeWords
+                        },
+                        new TextBlock
+                        {
+                            Text = $"Path: {recovery.SettingsPath}",
+                            TextWrapping = TextWrapping.WrapWholeWords
+                        },
+                        new TextBlock
+                        {
+                            Text = reasonsText,
+                            TextWrapping = TextWrapping.WrapWholeWords
+                        }
+                    }
+                }
+            };
+
+            if (canBackUpAndReset)
+            {
+                dialog.PrimaryButtonText = "Back up and reset";
+            }
+
+            dialogResult = await dialog.ShowAsync();
+        }
+        finally
+        {
+            if (launcherWindowController is not null)
+            {
+                launcherWindowController.SuppressDeactivationHide =
+                    previousSuppressDeactivationHide;
+            }
+        }
+
+        return canBackUpAndReset && dialogResult == ContentDialogResult.Primary
             ? await recovery.BackUpAndResetAsync()
             : recovery.Exit();
     }
@@ -269,40 +291,59 @@ public partial class App : Application
             return;
         }
 
+        var launcherWindowController = _launcherWindowController;
+        var previousSuppressDeactivationHide =
+            launcherWindowController?.SuppressDeactivationHide ?? false;
+        if (launcherWindowController is not null)
+        {
+            launcherWindowController.SuppressDeactivationHide = true;
+        }
+
         try
         {
-            _mainWindow.AppWindow.Show();
-            _mainWindow.Activate();
-
-            var sourceChangedException =
-                exception as ConfigurationSourceChangedException;
-            var dialogContent = new StackPanel
+            try
             {
-                Spacing = 8,
-                Children =
+                _mainWindow.AppWindow.Show();
+                _mainWindow.Activate();
+
+                var sourceChangedException =
+                    exception as ConfigurationSourceChangedException;
+                var dialogContent = new StackPanel
                 {
-                    new TextBlock
+                    Spacing = 8,
+                    Children =
                     {
-                        Text = sourceChangedException is not null
-                            ? "Taskbar Groups detected that the settings file changed after you chose to back it up and reset it. Nothing was overwritten. Exit and reopen the app, then review the file before trying recovery again."
-                            : "The settings backup and reset did not complete. Taskbar Groups will exit without finishing recovery. Review the settings file and the app log before retrying.",
-                        TextWrapping = TextWrapping.WrapWholeWords
+                        new TextBlock
+                        {
+                            Text = sourceChangedException is not null
+                                ? "Taskbar Groups detected that the settings file changed after you chose to back it up and reset it. Nothing was overwritten. Exit and reopen the app, then review the file before trying recovery again."
+                                : "The settings backup and reset did not complete. Taskbar Groups will exit without finishing recovery. Review the settings file and the app log before retrying.",
+                            TextWrapping = TextWrapping.WrapWholeWords
+                        }
                     }
-                }
-            };
+                };
 
-            var dialog = new ContentDialog
+                var dialog = new ContentDialog
+                {
+                    Title = sourceChangedException is not null
+                        ? "Settings changed"
+                        : "Settings could not be reset",
+                    CloseButtonText = "Exit",
+                    DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = _mainWindow.RootHost.XamlRoot,
+                    Content = dialogContent
+                };
+
+                await dialog.ShowAsync();
+            }
+            finally
             {
-                Title = sourceChangedException is not null
-                    ? "Settings changed"
-                    : "Settings could not be reset",
-                CloseButtonText = "Exit",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = _mainWindow.RootHost.XamlRoot,
-                Content = dialogContent
-            };
-
-            await dialog.ShowAsync();
+                if (launcherWindowController is not null)
+                {
+                    launcherWindowController.SuppressDeactivationHide =
+                        previousSuppressDeactivationHide;
+                }
+            }
         }
         catch (Exception dialogException)
         {
@@ -322,37 +363,56 @@ public partial class App : Application
             return;
         }
 
+        var launcherWindowController = _launcherWindowController;
+        var previousSuppressDeactivationHide =
+            launcherWindowController?.SuppressDeactivationHide ?? false;
+        if (launcherWindowController is not null)
+        {
+            launcherWindowController.SuppressDeactivationHide = true;
+        }
+
         try
         {
-            _mainWindow.AppWindow.Show();
-            _mainWindow.Activate();
-
-            var dialog = new ContentDialog
+            try
             {
-                Title = "Settings could not be opened",
-                CloseButtonText = "Exit",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = _mainWindow.RootHost.XamlRoot,
-                Content = new StackPanel
+                _mainWindow.AppWindow.Show();
+                _mainWindow.Activate();
+
+                var dialog = new ContentDialog
                 {
-                    Spacing = 8,
-                    Children =
+                    Title = "Settings could not be opened",
+                    CloseButtonText = "Exit",
+                    DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = _mainWindow.RootHost.XamlRoot,
+                    Content = new StackPanel
                     {
-                        new TextBlock
+                        Spacing = 8,
+                        Children =
                         {
-                            Text = "Taskbar Groups could not open its settings file, so it stopped instead of replacing your saved groups. Check that the file is accessible and start the app again.",
-                            TextWrapping = TextWrapping.WrapWholeWords
-                        },
-                        new TextBlock
-                        {
-                            Text = "The application log contains diagnostic details. Your saved settings were not replaced.",
-                            TextWrapping = TextWrapping.WrapWholeWords
+                            new TextBlock
+                            {
+                                Text = "Taskbar Groups could not open its settings file, so it stopped instead of replacing your saved groups. Check that the file is accessible and start the app again.",
+                                TextWrapping = TextWrapping.WrapWholeWords
+                            },
+                            new TextBlock
+                            {
+                                Text = "The application log contains diagnostic details. Your saved settings were not replaced.",
+                                TextWrapping = TextWrapping.WrapWholeWords
+                            }
                         }
                     }
-                }
-            };
+                };
 
-            await dialog.ShowAsync();
+                await dialog.ShowAsync();
+            }
+            finally
+            {
+                if (launcherWindowController is not null)
+                {
+                    launcherWindowController.SuppressDeactivationHide =
+                        previousSuppressDeactivationHide;
+                }
+            }
         }
         catch (Exception dialogException)
         {

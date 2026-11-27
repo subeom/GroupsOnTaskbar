@@ -209,6 +209,156 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task LoadStateAsync_WhenInterruptedResetHasMatchingDisplacedSettings_RestoresAndContinues()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var displacedPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.pre-reset-interrupted.json");
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-interrupted.json");
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        await File.WriteAllBytesAsync(displacedPath, originalBytes);
+        await WriteResetJournalAsync(
+            temporaryDirectory.Path,
+            displacedPath,
+            backupPath,
+            ConfigurationSourceFingerprint.Create(originalBytes));
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.False(File.Exists(displacedPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenInterruptedResetDisplacedFingerprintMismatches_ReturnsUnreadable()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var displacedPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.pre-reset-interrupted.json");
+        var expectedBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        var displacedBytes = """{"schemaVersion":99,"revision":"tampered"}"""u8.ToArray();
+        await File.WriteAllBytesAsync(displacedPath, displacedBytes);
+        await WriteResetJournalAsync(
+            temporaryDirectory.Path,
+            displacedPath,
+            Path.Combine(temporaryDirectory.Path, "settings-v1.corrupt-interrupted.json"),
+            ConfigurationSourceFingerprint.Create(expectedBytes));
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Unreadable, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.Null(state.SourceFingerprint);
+        Assert.Contains(
+            "fingerprint",
+            string.Join("; ", state.Reasons),
+            StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(settingsPath));
+        Assert.Equal(displacedBytes, await File.ReadAllBytesAsync(displacedPath));
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenInterruptedResetDisplacedSettingsAreMissing_ReturnsUnreadable()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var displacedPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.pre-reset-interrupted.json");
+        var expectedBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        await WriteResetJournalAsync(
+            temporaryDirectory.Path,
+            displacedPath,
+            Path.Combine(temporaryDirectory.Path, "settings-v1.corrupt-interrupted.json"),
+            ConfigurationSourceFingerprint.Create(expectedBytes));
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Unreadable, state.Kind);
+        Assert.Contains(
+            "missing",
+            string.Join("; ", state.Reasons),
+            StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(settingsPath));
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenSettingsExistWithInterruptedResetJournal_PreservesSettingsAndClearsJournal()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var displacedPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.pre-reset-interrupted.json");
+        var publishedConfiguration = ConfigurationValidator.Normalize(CreateConfiguration());
+        var publishedBytes = JsonSerializer.SerializeToUtf8Bytes(
+            publishedConfiguration,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var displacedBytes = "{ not-valid-json"u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, publishedBytes);
+        await File.WriteAllBytesAsync(displacedPath, displacedBytes);
+        await WriteResetJournalAsync(
+            temporaryDirectory.Path,
+            displacedPath,
+            Path.Combine(temporaryDirectory.Path, "settings-v1.corrupt-interrupted.json"),
+            ConfigurationSourceFingerprint.Create(displacedBytes));
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, state.Kind);
+        Assert.NotNull(state.Configuration);
+        Assert.Equivalent(publishedConfiguration, state.Configuration);
+        Assert.Equal(publishedBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(displacedBytes, await File.ReadAllBytesAsync(displacedPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenInterruptedResetJournalIsMalformed_ReturnsUnreadable()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        await File.WriteAllTextAsync(
+            ResetJournalPath(temporaryDirectory.Path),
+            "{ invalid-reset-journal");
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Unreadable, state.Kind);
+        Assert.Contains(
+            "parsed",
+            string.Join("; ", state.Reasons),
+            StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(settingsPath));
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+    }
+
+    [Fact]
     public async Task BackUpAndResetAsync_CopiesExactBytesThenWritesEmptyV2()
     {
         using var temporaryDirectory = new TemporaryDirectory();
@@ -241,6 +391,7 @@ public sealed class JsonGroupStoreTests
             "settings-v1.pre-reset-*.json");
         Assert.Single(displacedPaths);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(displacedPaths[0]));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
     }
 
@@ -1015,6 +1166,27 @@ public sealed class JsonGroupStoreTests
 
     private static string Sha256(byte[] bytes)
         => Convert.ToHexString(SHA256.HashData(bytes));
+
+    private static string ResetJournalPath(string rootPath)
+        => Path.Combine(rootPath, JsonGroupStore.SettingsFileName)
+            + ".reset-pending.json";
+
+    private static async Task WriteResetJournalAsync(
+        string rootPath,
+        string displacedPath,
+        string backupPath,
+        ConfigurationSourceFingerprint sourceFingerprint)
+    {
+        var journalBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new ConfigurationResetJournal(
+                displacedPath,
+                backupPath,
+                sourceFingerprint),
+            LauncherConfigurationJsonContext.Default.ConfigurationResetJournal);
+        await File.WriteAllBytesAsync(
+            ResetJournalPath(rootPath),
+            journalBytes);
+    }
 
     private static void AssertSourceFingerprint(
         byte[] expectedBytes,

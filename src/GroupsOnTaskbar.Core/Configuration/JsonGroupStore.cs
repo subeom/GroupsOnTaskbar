@@ -19,11 +19,14 @@ public sealed class JsonGroupStore : IGroupStore
         LauncherConfigurationJsonContext.Default.LauncherConfiguration;
     private static readonly JsonTypeInfo<LegacyLauncherConfiguration> LegacyConfigurationTypeInfo =
         LauncherConfigurationJsonContext.Default.LegacyLauncherConfiguration;
+    private static readonly JsonTypeInfo<ConfigurationResetJournal> ResetJournalTypeInfo =
+        LauncherConfigurationJsonContext.Default.ConfigurationResetJournal;
     private static readonly TimeSpan WriterLeaseRetryDelay = TimeSpan.FromMilliseconds(25);
     private static readonly TimeSpan WriterLeaseTimeout = TimeSpan.FromSeconds(10);
 
     private readonly string _rootPath;
     private readonly string _settingsPath;
+    private readonly string _resetJournalPath;
     private readonly string _writerLeasePath;
     private readonly TimeProvider _timeProvider;
     private readonly JsonGroupStoreTestHooks? _testHooks;
@@ -46,6 +49,7 @@ public sealed class JsonGroupStore : IGroupStore
         _rootPath = Path.GetDirectoryName(_settingsPath)!;
         // This sibling file is the supported cross-process writer protocol for every JsonGroupStore.
         _writerLeasePath = _settingsPath + ".lock";
+        _resetJournalPath = _settingsPath + ".reset-pending.json";
         _timeProvider = timeProvider ?? TimeProvider.System;
         _testHooks = testHooks;
     }
@@ -70,6 +74,58 @@ public sealed class JsonGroupStore : IGroupStore
 
     public async Task<ConfigurationLoadState> LoadStateAsync(
         CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            Directory.CreateDirectory(_rootPath);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return State(
+                ConfigurationLoadKind.Unreadable,
+                reasons: [exception.Message]);
+        }
+
+        FileStream writerLease;
+        try
+        {
+            writerLease = await AcquireWriterLeaseAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return State(
+                ConfigurationLoadKind.Unreadable,
+                reasons: [exception.Message]);
+        }
+
+        try
+        {
+            try
+            {
+                await RecoverInterruptedResetAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (IOException exception)
+            {
+                return State(
+                    ConfigurationLoadKind.Unreadable,
+                    reasons: [exception.Message]);
+            }
+
+            return await LoadStateUnderWriterLeaseAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await writerLease.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task<ConfigurationLoadState> LoadStateUnderWriterLeaseAsync(
+        CancellationToken cancellationToken)
     {
         byte[] bytes;
         try
@@ -324,7 +380,10 @@ public sealed class JsonGroupStore : IGroupStore
         await SaveCoreAsync(
             LauncherConfiguration.Empty,
             cancellationToken,
-            new ResetCommitContext(originalBytes, backupPath)).ConfigureAwait(false);
+            new ResetCommitContext(
+                originalBytes,
+                backupPath,
+                expectedFingerprint)).ConfigureAwait(false);
         return backupPath;
     }
 
@@ -385,20 +444,34 @@ public sealed class JsonGroupStore : IGroupStore
         cancellationToken.ThrowIfCancellationRequested();
 
         var displacedPath = CreateDisplacedResetPath();
-        try
-        {
-            File.Move(destinationPath, displacedPath, overwrite: false);
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
-            throw new IOException(
-                "The settings file could not be displaced for recovery. Your saved settings were not replaced.",
-                exception);
-        }
+        var journalBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new ConfigurationResetJournal(
+                displacedPath,
+                resetCommit.BackupPath,
+                resetCommit.SourceFingerprint),
+            ResetJournalTypeInfo);
+        await WriteBytesAtomicallyAsync(
+            _resetJournalPath,
+            journalBytes,
+            overwrite: false,
+            cancellationToken).ConfigureAwait(false);
 
+        var sourceDisplaced = false;
         try
         {
+            try
+            {
+                File.Move(destinationPath, displacedPath, overwrite: false);
+                sourceDisplaced = true;
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException(
+                    "The settings file could not be displaced for recovery. Your saved settings were not replaced.",
+                    exception);
+            }
+
             await VerifyDisplacedSourceAsync(
                 displacedPath,
                 destinationPath,
@@ -416,7 +489,6 @@ public sealed class JsonGroupStore : IGroupStore
             try
             {
                 File.Move(temporaryPath, destinationPath, overwrite: false);
-                // Retain the displaced file as a verified pre-reset rollback copy.
             }
             catch (Exception exception) when (
                 (exception is IOException or UnauthorizedAccessException)
@@ -426,21 +498,214 @@ public sealed class JsonGroupStore : IGroupStore
                     destinationPath,
                     exception);
             }
+
+            // Retain the displaced file as a verified pre-reset rollback copy.
+            DeleteResetJournal();
         }
         catch (Exception failure)
         {
-            var restorationFailure = RestoreDisplacedOriginal(
+            var abortCleanupFailure = RestoreDisplacedOriginalAndDeleteJournal(
                 displacedPath,
                 destinationPath);
-            if (restorationFailure is not null)
+            if (sourceDisplaced && abortCleanupFailure is not null)
             {
                 throw new AggregateException(
-                    $"The reset failed, and the displaced original '{displacedPath}' could not be restored without overwriting '{destinationPath}'.",
+                    $"The reset failed, and the displaced original or reset journal could not be safely restored or cleaned up without overwriting '{destinationPath}'.",
                     failure,
-                    restorationFailure);
+                    abortCleanupFailure);
             }
 
             throw;
+        }
+    }
+
+    private async Task RecoverInterruptedResetAsync(
+        CancellationToken cancellationToken)
+    {
+        if (!FileOrDirectoryExists(_resetJournalPath))
+        {
+            return;
+        }
+
+        if (!File.Exists(_resetJournalPath))
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' is not a readable file.");
+        }
+
+        ConfigurationResetJournal? journal;
+        try
+        {
+            var journalBytes = await File.ReadAllBytesAsync(
+                _resetJournalPath,
+                cancellationToken).ConfigureAwait(false);
+            journal = JsonSerializer.Deserialize(journalBytes, ResetJournalTypeInfo);
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or UnauthorizedAccessException
+                or JsonException
+                or NotSupportedException)
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' could not be read or parsed.",
+                exception);
+        }
+
+        if (journal is null)
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' is empty or invalid.");
+        }
+
+        var (displacedPath, _) = ValidateResetJournal(journal);
+
+        if (FileOrDirectoryExists(_settingsPath))
+        {
+            DeleteResetJournal();
+            return;
+        }
+
+        if (!File.Exists(displacedPath))
+        {
+            throw new IOException(
+                Directory.Exists(displacedPath)
+                    ? $"Interrupted reset displaced settings '{displacedPath}' is not a file."
+                    : $"Interrupted reset displaced settings '{displacedPath}' is missing and '{_settingsPath}' is absent.");
+        }
+
+        byte[] displacedBytes;
+        try
+        {
+            displacedBytes = await File.ReadAllBytesAsync(
+                displacedPath,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"Interrupted reset displaced settings '{displacedPath}' could not be read.",
+                exception);
+        }
+
+        if (!journal.SourceFingerprint.Matches(displacedBytes))
+        {
+            throw new IOException(
+                $"Interrupted reset displaced settings '{displacedPath}' do not match the source fingerprint recorded in '{_resetJournalPath}'.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            File.Move(displacedPath, _settingsPath, overwrite: false);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"Interrupted reset displaced settings '{displacedPath}' could not be restored to '{_settingsPath}' without overwriting it.",
+                exception);
+        }
+
+        DeleteResetJournal();
+    }
+
+    private (string DisplacedPath, string BackupPath) ValidateResetJournal(
+        ConfigurationResetJournal journal)
+    {
+        if (journal.SourceFingerprint is null
+            || journal.SourceFingerprint.Length < 0
+            || journal.SourceFingerprint.Sha256Hex is null
+            || journal.SourceFingerprint.Sha256Hex.Length != 64
+            || !journal.SourceFingerprint.Sha256Hex.All(IsHexDigit))
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' has an invalid source fingerprint.");
+        }
+
+        var displacedPath = ResolveJournalArtifactPath(
+            journal.DisplacedPath,
+            "displacedPath");
+        var backupPath = ResolveJournalArtifactPath(
+            journal.BackupPath,
+            "backupPath");
+        var pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        if (string.Equals(displacedPath, backupPath, pathComparison)
+            || string.Equals(displacedPath, _settingsPath, pathComparison)
+            || string.Equals(displacedPath, _resetJournalPath, pathComparison)
+            || string.Equals(backupPath, _settingsPath, pathComparison)
+            || string.Equals(backupPath, _resetJournalPath, pathComparison))
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' contains conflicting artifact paths.");
+        }
+
+        return (displacedPath, backupPath);
+    }
+
+    private string ResolveJournalArtifactPath(string? path, string propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' has an invalid {propertyName}.");
+        }
+
+        string resolvedPath;
+        try
+        {
+            resolvedPath = Path.GetFullPath(
+                Path.IsPathFullyQualified(path)
+                    ? path
+                    : Path.Combine(_rootPath, path));
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException
+                or NotSupportedException
+                or PathTooLongException)
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' has an invalid {propertyName}.",
+                exception);
+        }
+
+        var pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (!string.Equals(
+                Path.GetDirectoryName(resolvedPath),
+                _rootPath,
+                pathComparison))
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' references {propertyName} outside the configuration directory.");
+        }
+
+        return resolvedPath;
+    }
+
+    private static bool IsHexDigit(char character)
+        => character is >= '0' and <= '9'
+            or >= 'A' and <= 'F'
+            or >= 'a' and <= 'f';
+
+    private void DeleteResetJournal()
+    {
+        try
+        {
+            File.Delete(_resetJournalPath);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"Interrupted reset journal '{_resetJournalPath}' could not be removed after recovery.",
+                exception);
         }
     }
 
@@ -618,6 +883,29 @@ public sealed class JsonGroupStore : IGroupStore
         }
     }
 
+    private Exception? RestoreDisplacedOriginalAndDeleteJournal(
+        string displacedPath,
+        string destinationPath)
+    {
+        var restorationFailure = RestoreDisplacedOriginal(
+            displacedPath,
+            destinationPath);
+        if (restorationFailure is not null)
+        {
+            return restorationFailure;
+        }
+
+        try
+        {
+            DeleteResetJournal();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
     private string CreateDisplacedResetPath()
     {
         var timestamp = _timeProvider
@@ -670,5 +958,6 @@ public sealed class JsonGroupStore : IGroupStore
 
     private sealed record ResetCommitContext(
         byte[] ExpectedSourceBytes,
-        string BackupPath);
+        string BackupPath,
+        ConfigurationSourceFingerprint SourceFingerprint);
 }

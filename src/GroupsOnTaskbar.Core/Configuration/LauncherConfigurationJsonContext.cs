@@ -8,6 +8,7 @@ namespace GroupsOnTaskbar.Core.Configuration;
     WriteIndented = true)]
 [JsonSerializable(typeof(LauncherConfiguration))]
 [JsonSerializable(typeof(LegacyLauncherConfiguration))]
+[JsonSerializable(typeof(ConfigurationResetJournal))]
 [JsonSerializable(typeof(LegacyAppGroup))]
 [JsonSerializable(typeof(LegacyAppShortcut))]
 [JsonSerializable(typeof(AppGroup))]
