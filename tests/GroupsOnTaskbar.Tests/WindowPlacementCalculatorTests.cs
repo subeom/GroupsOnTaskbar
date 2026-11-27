@@ -98,6 +98,37 @@ public sealed class WindowPlacementCalculatorTests
         }
     }
 
+    public static TheoryData<
+        LabelDisplayMode,
+        TaskbarEdge,
+        int,
+        int,
+        int,
+        int> StrictAnnularSideViewportCases
+    {
+        get
+        {
+            var data = new TheoryData<
+                LabelDisplayMode,
+                TaskbarEdge,
+                int,
+                int,
+                int,
+                int>();
+
+            foreach (var labelMode in Enum.GetValues<LabelDisplayMode>())
+            {
+                foreach (var edge in new[] { TaskbarEdge.Left, TaskbarEdge.Right })
+                {
+                    data.Add(labelMode, edge, 2560, 1440, 2464, 1440);
+                    data.Add(labelMode, edge, 1920, 1080, 1920, 1032);
+                }
+            }
+
+            return data;
+        }
+    }
+
     public static TheoryData<TaskbarEdge, ScreenRect> NegativeMonitorEdgePlacements => new()
     {
         {
@@ -436,6 +467,22 @@ public sealed class WindowPlacementCalculatorTests
         var monitor = new ScreenRect(0, 0, monitorWidth, monitorHeight);
         var workArea = CreateReservedWorkArea(monitor, edge);
 
+        if (!MinimumAnnularSideLayoutFits(
+                itemCount,
+                labelMode,
+                edge,
+                workArea.Width / scale,
+                workArea.Height / scale))
+        {
+            AssertAnnularViewportMinimumIsReported(
+                itemCount,
+                labelMode,
+                edge,
+                workArea.Width / scale,
+                workArea.Height / scale);
+            return;
+        }
+
         AssertFittedFanAndEnvelopeStayInside(
             monitor,
             workArea,
@@ -445,26 +492,65 @@ public sealed class WindowPlacementCalculatorTests
             scale);
     }
 
-    [Fact]
-    public void CalculateEnvelope_WithFittedFan_Fits2560x1440At2xLeftHover32Within1232x720Dip()
+    [Theory]
+    [MemberData(nameof(StrictAnnularSideViewportCases))]
+    public void CalculateEnvelope_WithFittedFan_RequiresStrictAnnularSideGeometryOrExactMinimum(
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge,
+        int monitorWidth,
+        int monitorHeight,
+        int workAreaWidth,
+        int workAreaHeight)
     {
         const double scale = 2;
-        var monitor = new ScreenRect(0, 0, 2560, 1440);
-        var workArea = new ScreenRect(96, 0, 2464, 1440);
+        var monitor = new ScreenRect(0, 0, monitorWidth, monitorHeight);
+        var workArea = new ScreenRect(
+            edge == TaskbarEdge.Left ? monitorWidth - workAreaWidth : 0,
+            0,
+            workAreaWidth,
+            workAreaHeight);
+        var availableWidthDip = workArea.Width / scale;
+        var availableHeightDip = workArea.Height / scale;
+        var (minimumWidthDip, minimumHeightDip) =
+            GetMinimumAnnularSideDimensions(32, labelMode);
 
-        Assert.Equal(1232, workArea.Width / scale);
-        Assert.Equal(720, workArea.Height / scale);
-        var fan = AssertFittedFanAndEnvelopeStayInside(
+        if (availableWidthDip < minimumWidthDip
+            || availableHeightDip < minimumHeightDip)
+        {
+            AssertAnnularViewportMinimumIsReported(
+                itemCount: 32,
+                labelMode,
+                edge,
+                availableWidthDip,
+                availableHeightDip);
+            return;
+        }
+
+        var fan = FanLayoutCalculator.CalculateForViewport(
+            itemCount: 32,
+            edge,
+            labelMode,
+            availableWidthDip,
+            availableHeightDip);
+
+        AssertStrictAnnularFit(
+            fan,
+            labelMode,
+            edge,
+            availableWidthDip,
+            availableHeightDip);
+
+        var placement = WindowPlacementCalculator.CalculateEnvelope(
             monitor,
             workArea,
-            itemCount: 32,
-            LabelDisplayMode.HoverOrFocus,
-            TaskbarEdge.Left,
-            scale);
+            cursorX: monitor.Width / 2,
+            cursorY: monitor.Height / 2,
+            fan.VisualWidthDip,
+            fan.VisualHeightDip,
+            scale,
+            edge);
 
-        Assert.True(
-            GetMinimumEuclideanChord(fan) < 98,
-            "The constrained fit should rely on separated 2D footprints rather than the nominal 98-DIP chord.");
+        AssertInside(workArea, placement);
     }
 
     [Theory]
@@ -476,6 +562,22 @@ public sealed class WindowPlacementCalculatorTests
         const double scale = 2;
         var monitor = new ScreenRect(0, 0, 1920, 1080);
         var workArea = new ScreenRect(0, 0, 1920, 1032);
+
+        if (!MinimumAnnularSideLayoutFits(
+                itemCount: 32,
+                labelMode,
+                edge,
+                workArea.Width / scale,
+                workArea.Height / scale))
+        {
+            AssertAnnularViewportMinimumIsReported(
+                itemCount: 32,
+                labelMode,
+                edge,
+                workArea.Width / scale,
+                workArea.Height / scale);
+            return;
+        }
 
         AssertFittedFanAndEnvelopeStayInside(
             monitor,
@@ -675,20 +777,156 @@ public sealed class WindowPlacementCalculatorTests
         return (iconSizeDip, iconSizeDip + labelHeightDip);
     }
 
-    private static double GetMinimumEuclideanChord(FanLayoutResult fan)
+    private static void AssertStrictAnnularFit(
+        FanLayoutResult fan,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge,
+        double availableWidthDip,
+        double availableHeightDip)
     {
-        var minimumChord = double.PositiveInfinity;
+        const double tolerance = 1e-8;
+        var nominal = FanLayoutCalculator.Calculate(32, edge, labelMode);
 
-        for (var left = 0; left < fan.Items.Count; left++)
+        Assert.Equal(32, fan.Items.Count);
+        Assert.All(fan.Items, item => Assert.InRange(item.IconSizeDip, 44, 58));
+        Assert.InRange(fan.VisualWidthDip, 0, availableWidthDip + tolerance);
+        Assert.InRange(fan.VisualHeightDip, 0, availableHeightDip + tolerance);
+
+        for (var index = 0; index < nominal.Items.Count; index++)
         {
-            for (var right = left + 1; right < fan.Items.Count; right++)
+            Assert.Equal(nominal.Items[index].Index, fan.Items[index].Index);
+            Assert.Equal(nominal.Items[index].Tier, fan.Items[index].Tier);
+            Assert.InRange(
+                Math.Abs(
+                    nominal.Items[index].AngleDegrees -
+                    fan.Items[index].AngleDegrees),
+                0,
+                tolerance);
+        }
+
+        foreach (var tier in fan.Items.GroupBy(item => item.Tier))
+        {
+            var tierRadius = tier.First().RadiusDip;
+
+            Assert.All(
+                tier,
+                item => Assert.InRange(
+                    Math.Abs(item.RadiusDip - tierRadius),
+                    0,
+                    tolerance));
+        }
+
+        AssertNoReservedFootprintOverlap(fan, labelMode);
+
+        var minimumAdjacentTierDistance = double.PositiveInfinity;
+
+        for (var tier = fan.Items.Min(item => item.Tier);
+             tier < fan.Items.Max(item => item.Tier);
+             tier++)
+        {
+            var innerTier = fan.Items.Where(item => item.Tier == tier);
+            var outerTier = fan.Items.Where(item => item.Tier == tier + 1);
+
+            foreach (var innerItem in innerTier)
             {
-                var x = fan.Items[right].XDip - fan.Items[left].XDip;
-                var y = fan.Items[right].YDip - fan.Items[left].YDip;
-                minimumChord = Math.Min(minimumChord, Math.Sqrt((x * x) + (y * y)));
+                foreach (var outerItem in outerTier)
+                {
+                    minimumAdjacentTierDistance = Math.Min(
+                        minimumAdjacentTierDistance,
+                        Math.Sqrt(
+                            Math.Pow(outerItem.XDip - innerItem.XDip, 2) +
+                            Math.Pow(outerItem.YDip - innerItem.YDip, 2)));
+                }
             }
         }
 
-        return minimumChord;
+        var (footprintWidth, footprintHeight) = GetReservedFootprint(
+            fan.Items[0].IconSizeDip,
+            labelMode);
+        var minimumSeparation = Math.Sqrt(
+            (footprintWidth * footprintWidth) +
+            (footprintHeight * footprintHeight));
+
+        Assert.True(
+            minimumAdjacentTierDistance + tolerance >= minimumSeparation,
+            $"Minimum adjacent-tier distance was " +
+            $"{minimumAdjacentTierDistance:0.000000000000}; required at least " +
+            $"{minimumSeparation:0.000000000000} DIP.");
+    }
+
+    private static bool MinimumAnnularSideLayoutFits(
+        int itemCount,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge,
+        double availableWidthDip,
+        double availableHeightDip)
+    {
+        if (edge is not (TaskbarEdge.Left or TaskbarEdge.Right))
+        {
+            return true;
+        }
+
+        var (minimumWidthDip, minimumHeightDip) =
+            GetMinimumAnnularSideDimensions(itemCount, labelMode);
+
+        return availableWidthDip >= minimumWidthDip
+            && availableHeightDip >= minimumHeightDip;
+    }
+
+    private static void AssertAnnularViewportMinimumIsReported(
+        int itemCount,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge,
+        double availableWidthDip,
+        double availableHeightDip)
+    {
+        var (minimumWidthDip, minimumHeightDip) =
+            GetMinimumAnnularSideDimensions(itemCount, labelMode);
+        var exception = Assert.Throws<ArgumentException>(() =>
+            FanLayoutCalculator.CalculateForViewport(
+                itemCount,
+                edge,
+                labelMode,
+                availableWidthDip,
+                availableHeightDip));
+
+        Assert.Contains(
+            $"at least {minimumWidthDip:0.000000} x {minimumHeightDip:0.000000} DIP",
+            exception.Message,
+            StringComparison.Ordinal);
+    }
+
+    private static (double Width, double Height) GetMinimumAnnularSideDimensions(
+        int itemCount,
+        LabelDisplayMode labelMode)
+    {
+        return (itemCount, labelMode) switch
+        {
+            (1, LabelDisplayMode.Hidden) => (60, 60),
+            (1, LabelDisplayMode.HoverOrFocus) => (60, 76),
+            (1, LabelDisplayMode.Always) => (60, 92),
+            (2, LabelDisplayMode.Hidden) => (62.433475381773, 104.000000100000),
+            (2, LabelDisplayMode.HoverOrFocus) => (71.318375500406, 136.000000100000),
+            (2, LabelDisplayMode.Always) => (80.203275619040, 168.000000100000),
+            (7, LabelDisplayMode.Hidden) => (258.375693044526, 354.920242227275),
+            (7, LabelDisplayMode.HoverOrFocus) => (338.512308514953, 478.163966429821),
+            (7, LabelDisplayMode.Always) => (371.993018050880, 538.969901376021),
+            (8, LabelDisplayMode.Hidden) => (229.164890524769, 414.393096675051),
+            (8, LabelDisplayMode.HoverOrFocus) => (298.679396012152, 544.747019637003),
+            (8, LabelDisplayMode.Always) => (363.832667384312, 670.703621346947),
+            (16, LabelDisplayMode.Hidden) => (291.550954923083, 500.843882221264),
+            (16, LabelDisplayMode.HoverOrFocus) => (373.365602663778, 648.118160683395),
+            (16, LabelDisplayMode.Always) => (452.034181778953, 792.710630148744),
+            (24, LabelDisplayMode.Hidden) => (369.482132672732, 522.215288499411),
+            (24, LabelDisplayMode.HoverOrFocus) => (448.300032826313, 648.118160683395),
+            (24, LabelDisplayMode.Always) => (547.602059141980, 802.583888449746),
+            (32, LabelDisplayMode.Hidden) => (430.543783480420, 608.666074045624),
+            (32, LabelDisplayMode.HoverOrFocus) => (521.279609847916, 751.489301729786),
+            (32, LabelDisplayMode.Always) => (633.678129847885, 924.590897251544),
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(itemCount),
+                (itemCount, labelMode),
+                "No minimum annular side dimensions are defined for this case.")
+        };
     }
 }
