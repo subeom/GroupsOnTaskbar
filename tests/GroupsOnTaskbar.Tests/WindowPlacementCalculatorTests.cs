@@ -593,7 +593,7 @@ public sealed class WindowPlacementCalculatorTests
 
     [Theory]
     [MemberData(nameof(CompactAabbSideViewportCases))]
-    public void CalculateEnvelope_WithFittedFan_UsesCompactAabbGeometry(
+    public void CalculateEnvelope_WithFittedFan_UsesCompactOrTightAabbGeometry(
         LabelDisplayMode labelMode,
         TaskbarEdge edge,
         int monitorWidth,
@@ -617,7 +617,7 @@ public sealed class WindowPlacementCalculatorTests
             availableWidthDip,
             availableHeightDip);
 
-        AssertCompactAabbFit(
+        AssertCompactOrTightAabbFit(
             fan,
             labelMode,
             edge,
@@ -855,7 +855,7 @@ public sealed class WindowPlacementCalculatorTests
             : (iconSizeDip, iconSizeDip + labelAdjustmentDip);
     }
 
-    private static void AssertCompactAabbFit(
+    private static void AssertCompactOrTightAabbFit(
         FanLayoutResult fan,
         LabelDisplayMode labelMode,
         TaskbarEdge edge,
@@ -871,7 +871,16 @@ public sealed class WindowPlacementCalculatorTests
         Assert.InRange(fan.VisualHeightDip, 0, availableHeightDip + tolerance);
         AssertTierOrderAndAngleCaps(fan, 32, labelMode, edge);
         AssertPerItemPolarGeometryAndInteriorSide(fan, edge);
-        AssertUniformTierRadii(fan);
+
+        if (UsesUniformTierRadii(fan))
+        {
+            AssertUniformTierRadii(fan);
+        }
+        else
+        {
+            AssertTightTierRows(fan, labelMode, edge);
+        }
+
         AssertNoReservedFootprintOverlap(fan, labelMode, edge);
         AssertEnvelopeContainsReservedFootprints(fan, labelMode, edge);
         Assert.Contains(
@@ -895,6 +904,84 @@ public sealed class WindowPlacementCalculatorTests
                     Math.Abs(item.RadiusDip - tierRadius),
                     0,
                     tolerance));
+        }
+    }
+
+    private static bool UsesUniformTierRadii(FanLayoutResult fan)
+    {
+        const double tolerance = 1e-8;
+
+        return fan.Items
+            .GroupBy(item => item.Tier)
+            .All(tier =>
+            {
+                var radius = tier.First().RadiusDip;
+                return tier.All(
+                    item => Math.Abs(item.RadiusDip - radius) <= tolerance);
+            });
+    }
+
+    private static void AssertTightTierRows(
+        FanLayoutResult fan,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge)
+    {
+        const double tolerance = 1e-8;
+        var (footprintWidth, footprintHeight) = GetReservedFootprint(
+            fan.Items[0].IconSizeDip,
+            labelMode,
+            edge);
+        var forwardFootprint = edge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? footprintWidth
+            : footprintHeight;
+        var lateralFootprint = edge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? footprintHeight
+            : footprintWidth;
+        var tiers = fan.Items.GroupBy(item => item.Tier).ToArray();
+
+        foreach (var tier in tiers)
+        {
+            var tierItems = tier.OrderBy(item => item.Index).ToArray();
+            var forward = GetForwardCoordinate(tierItems[0], edge);
+
+            Assert.All(
+                tierItems,
+                item => Assert.InRange(
+                    Math.Abs(GetForwardCoordinate(item, edge) - forward),
+                    0,
+                    tolerance));
+
+            for (var index = 1; index < tierItems.Length; index++)
+            {
+                var previousLateral =
+                    edge is TaskbarEdge.Left or TaskbarEdge.Right
+                        ? tierItems[index - 1].YDip
+                        : tierItems[index - 1].XDip;
+                var currentLateral =
+                    edge is TaskbarEdge.Left or TaskbarEdge.Right
+                        ? tierItems[index].YDip
+                        : tierItems[index].XDip;
+
+                Assert.InRange(
+                    currentLateral - previousLateral,
+                    lateralFootprint - tolerance,
+                    double.PositiveInfinity);
+            }
+        }
+
+        for (var tierIndex = 1; tierIndex < tiers.Length; tierIndex++)
+        {
+            var previousForward = GetForwardCoordinate(
+                tiers[tierIndex - 1].First(),
+                edge);
+            var currentForward = GetForwardCoordinate(
+                tiers[tierIndex].First(),
+                edge);
+
+            Assert.InRange(
+                currentForward - previousForward,
+                forwardFootprint - tolerance,
+                double.PositiveInfinity);
         }
     }
 

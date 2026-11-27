@@ -306,6 +306,144 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Theory]
+    [InlineData(TaskbarEdge.Bottom, 600, 300)]
+    [InlineData(TaskbarEdge.Top, 600, 300)]
+    [InlineData(TaskbarEdge.Left, 300, 600)]
+    [InlineData(TaskbarEdge.Right, 300, 600)]
+    public void CalculateForViewport_EightItems_KeepsOuterTiersForward(
+        TaskbarEdge edge,
+        double availableWidthDip,
+        double availableHeightDip)
+    {
+        var result = FanLayoutCalculator.CalculateForViewport(
+            8,
+            edge,
+            LabelDisplayMode.Hidden,
+            availableWidthDip,
+            availableHeightDip);
+
+        AssertViewportFit(
+            result,
+            LabelDisplayMode.Hidden,
+            edge,
+            8,
+            availableWidthDip,
+            availableHeightDip);
+        AssertUniformTierRadii(result);
+        Assert.All(result.Items, item => Assert.Equal(58, item.IconSizeDip));
+        AssertAnnularTierOrdering(result, edge);
+    }
+
+    [Fact]
+    public void CalculateForViewport_ThirtyTwoItems_ViewportGrowthRetainsIconSize()
+    {
+        const double smallerWidthDip = 591;
+        const double smallerHeightDip = 421;
+        const double largerWidthDip = 592;
+        const double largerHeightDip = 422;
+
+        var smaller = FanLayoutCalculator.CalculateForViewport(
+            32,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.Hidden,
+            smallerWidthDip,
+            smallerHeightDip);
+        var larger = FanLayoutCalculator.CalculateForViewport(
+            32,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.Hidden,
+            largerWidthDip,
+            largerHeightDip);
+
+        AssertViewportFit(
+            smaller,
+            LabelDisplayMode.Hidden,
+            TaskbarEdge.Bottom,
+            32,
+            smallerWidthDip,
+            smallerHeightDip);
+        AssertViewportFit(
+            smaller,
+            LabelDisplayMode.Hidden,
+            TaskbarEdge.Bottom,
+            32,
+            largerWidthDip,
+            largerHeightDip);
+        AssertViewportFit(
+            larger,
+            LabelDisplayMode.Hidden,
+            TaskbarEdge.Bottom,
+            32,
+            largerWidthDip,
+            largerHeightDip);
+        Assert.True(
+            larger.Items[0].IconSizeDip >= smaller.Items[0].IconSizeDip,
+            $"Growing 591 x 421 to 592 x 422 reduced icon size from " +
+            $"{smaller.Items[0].IconSizeDip:0.###} to " +
+            $"{larger.Items[0].IconSizeDip:0.###} DIP.");
+    }
+
+    [Theory]
+    [MemberData(nameof(FootprintCases))]
+    public void CalculateForViewport_ViewportGrowthDoesNotReduceIconSize(
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode)
+    {
+        var labelAdjustment = labelMode switch
+        {
+            LabelDisplayMode.Hidden => 0,
+            LabelDisplayMode.HoverOrFocus => 16,
+            LabelDisplayMode.Always => 32,
+            _ => throw new ArgumentOutOfRangeException(nameof(labelMode), labelMode, null)
+        };
+        var smallerLateralExtentDip = 591;
+        var smallerForwardExtentDip = 421 + labelAdjustment;
+        var (smallerWidthDip, smallerHeightDip) =
+            edge is TaskbarEdge.Left or TaskbarEdge.Right
+                ? (smallerForwardExtentDip, smallerLateralExtentDip)
+                : (smallerLateralExtentDip, smallerForwardExtentDip);
+        var smaller = FanLayoutCalculator.CalculateForViewport(
+            32,
+            edge,
+            labelMode,
+            smallerWidthDip,
+            smallerHeightDip);
+        var larger = FanLayoutCalculator.CalculateForViewport(
+            32,
+            edge,
+            labelMode,
+            smallerWidthDip + 1,
+            smallerHeightDip + 1);
+
+        AssertViewportFit(
+            smaller,
+            labelMode,
+            edge,
+            32,
+            smallerWidthDip,
+            smallerHeightDip);
+        AssertViewportFit(
+            smaller,
+            labelMode,
+            edge,
+            32,
+            smallerWidthDip + 1,
+            smallerHeightDip + 1);
+        AssertViewportFit(
+            larger,
+            labelMode,
+            edge,
+            32,
+            smallerWidthDip + 1,
+            smallerHeightDip + 1);
+        Assert.True(
+            larger.Items[0].IconSizeDip >= smaller.Items[0].IconSizeDip,
+            $"Growing the viewport reduced icon size from " +
+            $"{smaller.Items[0].IconSizeDip:0.###} to " +
+            $"{larger.Items[0].IconSizeDip:0.###} DIP for {edge}/{labelMode}.");
+    }
+
+    [Theory]
     [InlineData(LabelDisplayMode.Hidden)]
     [InlineData(LabelDisplayMode.HoverOrFocus)]
     [InlineData(LabelDisplayMode.Always)]
@@ -697,6 +835,33 @@ public sealed class FanLayoutCalculatorTests
                     Math.Abs(item.RadiusDip - radius),
                     0,
                     tolerance));
+        }
+    }
+
+    private static void AssertAnnularTierOrdering(
+        FanLayoutResult result,
+        TaskbarEdge edge)
+    {
+        const double collisionClearanceDip = 1e-7;
+        var tiers = result.Items
+            .OrderBy(item => item.Index)
+            .GroupBy(item => item.Tier)
+            .Select(tier => tier.ToArray())
+            .ToArray();
+
+        for (var tierIndex = 1; tierIndex < tiers.Length; tierIndex++)
+        {
+            var previousMaximumForward = result.Items
+                .Where(item => item.Tier < tierIndex)
+                .Max(item => GetForwardCoordinate(item, edge));
+            var currentMinimumForward = tiers[tierIndex]
+                .Min(item => GetForwardCoordinate(item, edge));
+            var forwardGap = currentMinimumForward - previousMaximumForward;
+
+            Assert.True(
+                forwardGap >= collisionClearanceDip,
+                $"Tier {tierIndex} forward gap {forwardGap:R} is below " +
+                $"{collisionClearanceDip:R} DIP.");
         }
     }
 
