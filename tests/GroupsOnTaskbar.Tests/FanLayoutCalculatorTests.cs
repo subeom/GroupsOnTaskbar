@@ -368,7 +368,15 @@ public sealed class FanLayoutCalculatorTests
             8,
             availableWidthDip,
             availableHeightDip);
-        AssertUniformTierRadii(result);
+        if (UsesUniformTierRadii(result))
+        {
+            AssertUniformTierRadii(result);
+        }
+        else
+        {
+            AssertTightTierRows(result, LabelDisplayMode.Hidden, edge);
+        }
+
         Assert.All(result.Items, item => Assert.Equal(58, item.IconSizeDip));
         AssertAnnularTierOrdering(result, edge);
     }
@@ -684,6 +692,59 @@ public sealed class FanLayoutCalculatorTests
         Assert.All(
             later.Items,
             item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
+        Assert.True(
+            later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} collapsed height from " +
+            $"{prior.VisualHeightDip:0.########} to " +
+            $"{later.VisualHeightDip:0.########} DIP.");
+    }
+
+    [Fact]
+    public void CalculateForViewport_SevenItemBottomHover_WidthGrowth_DoesNotCollapseEnvelope()
+    {
+        const double priorWidthDip = 640;
+        const double laterWidthDip = 645;
+        const double availableHeightDip = 420;
+        const double toleranceDip = 1e-8;
+        var prior = FanLayoutCalculator.CalculateForViewport(
+            7,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            priorWidthDip,
+            availableHeightDip);
+        var later = FanLayoutCalculator.CalculateForViewport(
+            7,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            laterWidthDip,
+            availableHeightDip);
+
+        AssertViewportFit(
+            prior,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            7,
+            priorWidthDip,
+            availableHeightDip);
+        AssertViewportFit(
+            later,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            7,
+            laterWidthDip,
+            availableHeightDip);
+        Assert.True(
+            later.Items[0].IconSizeDip >= prior.Items[0].IconSizeDip,
+            $"Growing width reduced icon size from " +
+            $"{prior.Items[0].IconSizeDip:0.###} to " +
+            $"{later.Items[0].IconSizeDip:0.###} DIP.");
+        Assert.True(
+            later.VisualWidthDip + toleranceDip >= prior.VisualWidthDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} collapsed width from " +
+            $"{prior.VisualWidthDip:0.########} to " +
+            $"{later.VisualWidthDip:0.########} DIP.");
         Assert.True(
             later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
             $"Growing width from {priorWidthDip:0.###} to " +

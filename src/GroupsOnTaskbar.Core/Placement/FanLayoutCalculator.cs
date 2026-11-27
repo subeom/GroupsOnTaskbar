@@ -232,16 +232,16 @@ public static class FanLayoutCalculator
         double availableWidthDip,
         double availableHeightDip)
     {
-        // Prefer the fullest fitting envelope, with geometry kind only breaking
-        // an otherwise equal compact-versus-tight result.
+        // A fitting tight family preserves its filling polar envelope as the
+        // viewport grows. Rank only candidates within the preferred family.
         return candidates
-            .OrderBy(candidate =>
+            .OrderBy(candidate => candidate.IsCompact)
+            .ThenBy(candidate =>
                 CalculateNormalizedViewportSlack(
                     candidate.Layout,
                     availableWidthDip,
                     availableHeightDip))
             .ThenByDescending(candidate => candidate.Expansion)
-            .ThenByDescending(candidate => candidate.IsCompact)
             .First()
             .Layout;
     }
