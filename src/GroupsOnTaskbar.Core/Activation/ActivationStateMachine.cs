@@ -15,11 +15,32 @@ public sealed class ActivationStateMachine(
 
     public long Epoch { get; private set; } = epoch;
 
+    private long transitionEpoch = epoch;
+
     public ActivationTransition Apply(
         ActivationCommand command,
         long epoch)
     {
-        if (epoch < Epoch)
+        var isAnimationCallback = command is ActivationCommand.OpeningCompleted
+            or ActivationCommand.ClosingCompleted;
+        var isRequest = command is ActivationCommand.Show
+            or ActivationCommand.Toggle
+            or ActivationCommand.Hide
+            or ActivationCommand.Quit;
+        if (!isAnimationCallback && !isRequest)
+        {
+            return new(
+                State,
+                State,
+                Epoch,
+                AnimateOpen: false,
+                AnimateClose: false);
+        }
+
+        var comparisonEpoch = isAnimationCallback
+            ? transitionEpoch
+            : Epoch;
+        if (epoch < comparisonEpoch)
         {
             return new(
                 State,
@@ -48,9 +69,17 @@ public sealed class ActivationStateMachine(
             ActivationCommand.Quit => ActivationState.Hidden,
             _ => State
         };
-        if (next != previous)
+        if (isRequest)
         {
             Epoch = epoch;
+            if (next != previous || command == ActivationCommand.Quit)
+            {
+                State = next;
+                transitionEpoch = epoch;
+            }
+        }
+        else if (next != previous)
+        {
             State = next;
         }
 
