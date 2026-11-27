@@ -148,6 +148,23 @@ public sealed class FanLayoutCalculatorTests
         Assert.Equal(-240, item.YDip);
     }
 
+    [Fact]
+    public void Calculate_WithOneBottomHoverItem_PreservesOriginalNominalEnvelope()
+    {
+        var result = FanLayoutCalculator.Calculate(
+            1,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus);
+        var item = Assert.Single(result.Items);
+
+        Assert.Equal(58, item.IconSizeDip);
+        Assert.Equal(240, item.RadiusDip);
+        Assert.Equal(90, result.VisualWidthDip);
+        Assert.Equal(293, result.VisualHeightDip);
+        Assert.Equal(45, result.PivotXOffsetDip);
+        Assert.Equal(285, result.PivotYOffsetDip);
+    }
+
     [Theory]
     [MemberData(nameof(FootprintCases))]
     public void CalculateForViewport_WithSingleItemNearNominalFit_RetainsFanAnchor(
@@ -249,7 +266,7 @@ public sealed class FanLayoutCalculatorTests
         var result = FanLayoutCalculator.Calculate(itemCount, edge, labelMode);
 
         Assert.All(result.Items, item => Assert.InRange(item.IconSizeDip, 44, 58));
-        AssertNoReservedFootprintOverlap(result, labelMode, edge);
+        AssertNoNominalReservedFootprintOverlap(result, labelMode);
     }
 
     [Theory]
@@ -284,23 +301,58 @@ public sealed class FanLayoutCalculatorTests
 
     [Theory]
     [MemberData(nameof(FootprintCases))]
-    public void Calculate_OrientsReservedLabelFootprintWithTheTaskbarEdge(
+    public void Calculate_WithOneItem_UsesExactNominalSquareFootprintEnvelope(
         TaskbarEdge edge,
         LabelDisplayMode labelMode)
     {
         var result = FanLayoutCalculator.Calculate(1, edge, labelMode);
-        var (footprintWidth, footprintHeight) =
-            GetReservedFootprint(DefaultIconSizeDip, labelMode, edge);
-        var expectedWidth = edge is TaskbarEdge.Left or TaskbarEdge.Right
-            ? BaseRadiusDip + (footprintWidth / 2) + (2 * VisualEnvelopePaddingDip)
-            : footprintWidth + (2 * VisualEnvelopePaddingDip);
-        var expectedHeight = edge is TaskbarEdge.Top or TaskbarEdge.Bottom
-            ? BaseRadiusDip + (footprintHeight / 2) + (2 * VisualEnvelopePaddingDip)
-            : footprintHeight + (2 * VisualEnvelopePaddingDip);
+        var item = Assert.Single(result.Items);
+        var footprintDip =
+            DefaultIconSizeDip + GetLabelAdjustmentDip(labelMode);
+        var halfFootprintDip = footprintDip / 2;
+        var isHorizontalEdge =
+            edge is TaskbarEdge.Top or TaskbarEdge.Bottom;
+        var expectedWidthDip = isHorizontalEdge
+            ? footprintDip + (2 * VisualEnvelopePaddingDip)
+            : BaseRadiusDip
+                + halfFootprintDip
+                + (2 * VisualEnvelopePaddingDip);
+        var expectedHeightDip = isHorizontalEdge
+            ? BaseRadiusDip
+                + halfFootprintDip
+                + (2 * VisualEnvelopePaddingDip)
+            : footprintDip + (2 * VisualEnvelopePaddingDip);
+        var expectedPivotXOffsetDip = edge switch
+        {
+            TaskbarEdge.Bottom or TaskbarEdge.Top
+                => halfFootprintDip + VisualEnvelopePaddingDip,
+            TaskbarEdge.Left => VisualEnvelopePaddingDip,
+            TaskbarEdge.Right
+                => BaseRadiusDip
+                    + halfFootprintDip
+                    + VisualEnvelopePaddingDip,
+            _ => throw new ArgumentOutOfRangeException(nameof(edge), edge, null)
+        };
+        var expectedPivotYOffsetDip = edge switch
+        {
+            TaskbarEdge.Bottom
+                => BaseRadiusDip
+                    + halfFootprintDip
+                    + VisualEnvelopePaddingDip,
+            TaskbarEdge.Top => VisualEnvelopePaddingDip,
+            TaskbarEdge.Left or TaskbarEdge.Right
+                => halfFootprintDip + VisualEnvelopePaddingDip,
+            _ => throw new ArgumentOutOfRangeException(nameof(edge), edge, null)
+        };
 
-        AssertClose(expectedWidth, result.VisualWidthDip);
-        AssertClose(expectedHeight, result.VisualHeightDip);
-        AssertEnvelopeContainsReservedFootprints(result, labelMode, edge);
+        Assert.Equal(DefaultIconSizeDip, item.IconSizeDip);
+        Assert.Equal(BaseRadiusDip, item.RadiusDip);
+        Assert.Equal(0, item.AngleDegrees);
+        Assert.Equal(expectedWidthDip, result.VisualWidthDip);
+        Assert.Equal(expectedHeightDip, result.VisualHeightDip);
+        Assert.Equal(expectedPivotXOffsetDip, result.PivotXOffsetDip);
+        Assert.Equal(expectedPivotYOffsetDip, result.PivotYOffsetDip);
+        AssertEnvelopeContainsNominalReservedFootprints(result, labelMode);
     }
 
     [Theory]
@@ -1339,10 +1391,9 @@ public sealed class FanLayoutCalculatorTests
         foreach (var edge in Enum.GetValues<TaskbarEdge>())
         {
             var result = FanLayoutCalculator.Calculate(24, edge, labelMode);
-            var (footprintWidth, footprintHeight) = GetReservedFootprint(
+            var (footprintWidth, footprintHeight) = GetNominalReservedFootprint(
                 result.Items[0].IconSizeDip,
-                labelMode,
-                edge);
+                labelMode);
             var minimumX = Math.Min(0, result.Items.Min(
                 item => item.XDip - (footprintWidth / 2)));
             var maximumX = Math.Max(0, result.Items.Max(
@@ -1365,10 +1416,9 @@ public sealed class FanLayoutCalculatorTests
             {
                 var x = result.PivotXOffsetDip + item.XDip;
                 var y = result.PivotYOffsetDip + item.YDip;
-                var (width, height) = GetReservedFootprint(
+                var (width, height) = GetNominalReservedFootprint(
                     item.IconSizeDip,
-                    labelMode,
-                    edge);
+                    labelMode);
 
                 Assert.InRange(x - (width / 2), 0, result.VisualWidthDip);
                 Assert.InRange(x + (width / 2), 0, result.VisualWidthDip);
@@ -1484,6 +1534,29 @@ public sealed class FanLayoutCalculatorTests
                     leftItem.IconSizeDip,
                     labelMode,
                     edge);
+                var xSeparation = Math.Abs(rightItem.XDip - leftItem.XDip);
+                var ySeparation = Math.Abs(rightItem.YDip - leftItem.YDip);
+
+                Assert.True(
+                    xSeparation >= width - 1e-8 || ySeparation >= height - 1e-8,
+                    $"Items {leftItem.Index} and {rightItem.Index} overlap by reserved bounds.");
+            }
+        }
+    }
+
+    private static void AssertNoNominalReservedFootprintOverlap(
+        FanLayoutResult result,
+        LabelDisplayMode labelMode)
+    {
+        for (var left = 0; left < result.Items.Count; left++)
+        {
+            for (var right = left + 1; right < result.Items.Count; right++)
+            {
+                var leftItem = result.Items[left];
+                var rightItem = result.Items[right];
+                var (width, height) = GetNominalReservedFootprint(
+                    leftItem.IconSizeDip,
+                    labelMode);
                 var xSeparation = Math.Abs(rightItem.XDip - leftItem.XDip);
                 var ySeparation = Math.Abs(rightItem.YDip - leftItem.YDip);
 
@@ -1728,18 +1801,50 @@ public sealed class FanLayoutCalculatorTests
         }
     }
 
-    private static (double Width, double Height) GetReservedFootprint(
-        double iconSizeDip,
-        LabelDisplayMode labelMode,
-        TaskbarEdge edge)
+    private static void AssertEnvelopeContainsNominalReservedFootprints(
+        FanLayoutResult result,
+        LabelDisplayMode labelMode)
     {
-        var labelAdjustmentDip = labelMode switch
+        foreach (var item in result.Items)
+        {
+            var x = result.PivotXOffsetDip + item.XDip;
+            var y = result.PivotYOffsetDip + item.YDip;
+            var (width, height) = GetNominalReservedFootprint(
+                item.IconSizeDip,
+                labelMode);
+
+            Assert.InRange(x - (width / 2), 0, result.VisualWidthDip);
+            Assert.InRange(x + (width / 2), 0, result.VisualWidthDip);
+            Assert.InRange(y - (height / 2), 0, result.VisualHeightDip);
+            Assert.InRange(y + (height / 2), 0, result.VisualHeightDip);
+        }
+    }
+
+    private static double GetLabelAdjustmentDip(LabelDisplayMode labelMode)
+    {
+        return labelMode switch
         {
             LabelDisplayMode.Hidden => 0,
             LabelDisplayMode.HoverOrFocus => 16,
             LabelDisplayMode.Always => 32,
             _ => throw new ArgumentOutOfRangeException(nameof(labelMode), labelMode, null)
         };
+    }
+
+    private static (double Width, double Height) GetNominalReservedFootprint(
+        double iconSizeDip,
+        LabelDisplayMode labelMode)
+    {
+        var footprintDip = iconSizeDip + GetLabelAdjustmentDip(labelMode);
+        return (footprintDip, footprintDip);
+    }
+
+    private static (double Width, double Height) GetReservedFootprint(
+        double iconSizeDip,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge)
+    {
+        var labelAdjustmentDip = GetLabelAdjustmentDip(labelMode);
 
         return edge is TaskbarEdge.Left or TaskbarEdge.Right
             ? (iconSizeDip + labelAdjustmentDip, iconSizeDip)

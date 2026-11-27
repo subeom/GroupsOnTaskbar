@@ -528,7 +528,7 @@ public static class FanLayoutCalculator
         double tierStepDip,
         double minimumChordDip)
     {
-        var footprint = GetPlacementFootprint(iconSizeDip, labelMode, edge);
+        var footprint = GetNominalPlacementFootprint(iconSizeDip, labelMode);
         var tiers = PartitionItems(itemCount);
         var items = new List<FanItemPlacement>(itemCount);
         var previousRadius = 0.0;
@@ -1300,6 +1300,14 @@ public static class FanLayoutCalculator
             LabelDisplayMode.Always => AlwaysLabelAdjustmentDip,
             _ => throw new ArgumentOutOfRangeException(nameof(labelMode), labelMode, null)
         };
+    }
+
+    private static PlacementFootprint GetNominalPlacementFootprint(
+        double iconSizeDip,
+        LabelDisplayMode labelMode)
+    {
+        var footprintDip = iconSizeDip + GetLabelAdjustmentDip(labelMode);
+        return new PlacementFootprint(footprintDip, footprintDip);
     }
 
     private static PlacementFootprint GetPlacementFootprint(
