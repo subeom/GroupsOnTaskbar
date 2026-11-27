@@ -213,6 +213,15 @@ public sealed class SettingsSessionTests
         public Task<LauncherConfiguration> LoadAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(LauncherConfiguration.Empty);
 
+        public Task<ConfigurationLoadState> LoadStateAsync(
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(
+                new ConfigurationLoadState(
+                    ConfigurationLoadKind.Loaded,
+                    LauncherConfiguration.Empty,
+                    "settings-v1.json",
+                    []));
+
         public Task SaveAsync(LauncherConfiguration configuration, CancellationToken cancellationToken = default)
         {
             SaveCallCount++;

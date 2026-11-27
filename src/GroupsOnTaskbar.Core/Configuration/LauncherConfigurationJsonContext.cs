@@ -7,6 +7,9 @@ namespace GroupsOnTaskbar.Core.Configuration;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     WriteIndented = true)]
 [JsonSerializable(typeof(LauncherConfiguration))]
+[JsonSerializable(typeof(LegacyLauncherConfiguration))]
+[JsonSerializable(typeof(LegacyAppGroup))]
+[JsonSerializable(typeof(LegacyAppShortcut))]
 [JsonSerializable(typeof(AppGroup))]
 [JsonSerializable(typeof(AppShortcut))]
 [JsonSerializable(typeof(TargetPlatformBindings))]

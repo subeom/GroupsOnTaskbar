@@ -1,5 +1,8 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Models;
+using GroupsOnTaskbar.Core.Validation;
 
 namespace GroupsOnTaskbar.Tests;
 
@@ -17,7 +20,22 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
-    public async Task SaveAsync_ThenLoadAsync_RoundTripsConfiguration()
+    public async Task LoadStateAsync_WhenSettingsFileDoesNotExist_ReturnsMissing()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Missing, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.Equal(
+            Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName),
+            state.SettingsPath);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ThenLoadAsync_RoundTripsNormalizedConfiguration()
     {
         using var temporaryDirectory = new TemporaryDirectory();
         var store = new JsonGroupStore(temporaryDirectory.Path);
@@ -27,35 +45,246 @@ public sealed class JsonGroupStoreTests
 
         var loaded = await store.LoadAsync();
 
-        Assert.Equivalent(configuration, loaded);
+        Assert.Equivalent(ConfigurationValidator.Normalize(configuration), loaded);
     }
 
     [Fact]
-    public async Task LoadAsync_WhenJsonIsCorrupt_ThrowsAndBackupAndResetRestoresEmptyConfiguration()
+    public async Task LoadStateAsync_WithValidV2_ReturnsLoaded()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+        var configuration = CreateConfiguration();
+        await store.SaveAsync(configuration);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, state.Kind);
+        Assert.NotNull(state.Configuration);
+        Assert.Equivalent(ConfigurationValidator.Normalize(configuration), state.Configuration);
+        Assert.Empty(state.Reasons);
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WithV1_MigratesInMemoryWithoutChangingSourceBytes()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var legacy = LegacyConfigurationFixture.CreateTwoGroups();
+        var originalBytes = JsonSerializer.SerializeToUtf8Bytes(
+            legacy,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.MigratedFromV1, state.Kind);
+        Assert.NotNull(state.Configuration);
+        Assert.Equal(
+            legacy.Groups.Select(group => group.Id),
+            state.Configuration.Groups.Select(group => group.Id));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WithUnsupportedSchema_PreservesOriginalBytes()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"groups":["malformed"]}"""u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.UnsupportedSchema, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.NotEmpty(state.Reasons);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WithInvalidV1Migration_ReturnsCorruptWithoutChangingBytes()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var legacy = new LegacyLauncherConfiguration(
+            LegacyLauncherConfiguration.SchemaVersionOne,
+            [
+                new LegacyAppGroup(
+                    Guid.NewGuid(),
+                    null!,
+                    0,
+                    [
+                        new LegacyAppShortcut(
+                            Guid.NewGuid(),
+                            "Broken",
+                            @"C:\Apps\Broken.exe",
+                            0)
+                    ])
+            ]);
+        var originalBytes = JsonSerializer.SerializeToUtf8Bytes(
+            legacy,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+        Assert.NotEmpty(state.Reasons);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WithMalformedJson_ReturnsCorruptWithoutChangingBytes()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.NotEmpty(state.Reasons);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+    }
+
+    [Fact]
+    public async Task LoadAsync_WithMalformedJson_ThrowsCorruptConfigurationException()
     {
         using var temporaryDirectory = new TemporaryDirectory();
         var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
         await File.WriteAllTextAsync(settingsPath, "{ not-valid-json");
+        var store = new JsonGroupStore(temporaryDirectory.Path);
 
+        var exception = await Assert.ThrowsAsync<CorruptConfigurationException>(
+            () => store.LoadAsync());
+
+        Assert.Equal(settingsPath, exception.SettingsPath);
+        Assert.NotEmpty(exception.Reasons);
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenSettingsPathIsDirectory_ReturnsUnreadable()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        Directory.CreateDirectory(settingsPath);
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Unreadable, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.NotEmpty(state.Reasons);
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenRootPathIsAFile_ReturnsUnreadable()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var rootFilePath = Path.Combine(temporaryDirectory.Path, "not-a-directory");
+        await File.WriteAllTextAsync(rootFilePath, "root");
+        var store = new JsonGroupStore(rootFilePath);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Unreadable, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.NotEmpty(state.Reasons);
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_CopiesExactBytesThenWritesEmptyV2()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":2,"groups":["corrupt"]}"""u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
         var store = new JsonGroupStore(
             temporaryDirectory.Path,
             new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)));
 
-        var exception = await Assert.ThrowsAsync<CorruptConfigurationException>(() => store.LoadAsync());
-
-        Assert.Equal(settingsPath, exception.SettingsPath);
-        Assert.NotEmpty(exception.Reasons);
-
         var backupPath = await store.BackUpAndResetAsync();
+        var backupBytes = await File.ReadAllBytesAsync(backupPath);
+        var resetState = await store.LoadStateAsync();
 
         Assert.Equal(
-            Path.Combine(temporaryDirectory.Path, "settings-v1.20260818-115208.corrupt.json"),
+            Path.Combine(
+                temporaryDirectory.Path,
+                "settings-v1.corrupt-20260818-115208.json"),
             backupPath);
-        Assert.True(File.Exists(backupPath));
+        Assert.Equal(originalBytes, backupBytes);
+        Assert.Equal(originalBytes.LongLength, backupBytes.LongLength);
+        Assert.Equal(Sha256(originalBytes), Sha256(backupBytes));
+        Assert.NotEqual(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(ConfigurationLoadKind.Loaded, resetState.Kind);
+        Assert.NotNull(resetState.Configuration);
+        Assert.Equal(LauncherConfiguration.CurrentSchemaVersion, resetState.Configuration.SchemaVersion);
+        Assert.Empty(resetState.Configuration.Groups);
+    }
 
-        var recovered = await store.LoadAsync();
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenBackupCannotStart_LeavesSourceUnchanged()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = " { \"schemaVersion\": 99 } \n"u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+        using var cancellationSource = new CancellationTokenSource();
+        cancellationSource.Cancel();
 
-        Assert.Equivalent(LauncherConfiguration.Empty, recovered);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => store.BackUpAndResetAsync(cancellationSource.Token));
+
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenBackupDestinationExists_LeavesSourceUnchanged()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ \"schemaVersion\": 99 }"u8.ToArray();
+        var existingBackupBytes = "keep-existing-backup"u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(backupPath, existingBackupBytes);
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)));
+
+        await Assert.ThrowsAsync<IOException>(() => store.BackUpAndResetAsync());
+
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(existingBackupBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task SaveAsync_OnAtomicWriteFailure_RetainsPreviousBytesAndRemovesTemporaryFile()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+        await store.SaveAsync(CreateConfiguration());
+        var previousBytes = await File.ReadAllBytesAsync(settingsPath);
+        var replacement = CreateConfiguration() with { ShowAttentionBadge = false };
+        using var cancellationSource = new CancellationTokenSource();
+        cancellationSource.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => store.SaveAsync(replacement, cancellationSource.Token));
+
+        Assert.Equal(previousBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
     }
 
     [Fact]
@@ -78,7 +307,8 @@ public sealed class JsonGroupStoreTests
                     ])
             ]);
 
-        var exception = await Assert.ThrowsAsync<ArgumentException>(() => store.SaveAsync(invalidConfiguration));
+        var exception = await Assert.ThrowsAsync<ArgumentException>(
+            () => store.SaveAsync(invalidConfiguration));
 
         Assert.Equal("configuration", exception.ParamName);
     }
@@ -112,6 +342,9 @@ public sealed class JsonGroupStoreTests
                     ])
             ]);
     }
+
+    private static string Sha256(byte[] bytes)
+        => Convert.ToHexString(SHA256.HashData(bytes));
 }
 
 internal sealed class TemporaryDirectory : IDisposable
@@ -119,8 +352,8 @@ internal sealed class TemporaryDirectory : IDisposable
     public TemporaryDirectory()
     {
         Path = System.IO.Path.Combine(
-            System.IO.Path.GetTempPath(),
-            "GroupsOnTaskbar.Tests",
+            AppContext.BaseDirectory,
+            "TestWorkspace",
             Guid.NewGuid().ToString("N"));
 
         Directory.CreateDirectory(Path);

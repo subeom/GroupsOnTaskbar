@@ -10,6 +10,15 @@ internal sealed class FailingGroupStore(
         CancellationToken cancellationToken = default)
         => Task.FromResult(original);
 
+    public Task<ConfigurationLoadState> LoadStateAsync(
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(
+            new ConfigurationLoadState(
+                ConfigurationLoadKind.Loaded,
+                original,
+                "injected-settings.json",
+                []));
+
     public Task SaveAsync(
         LauncherConfiguration configuration,
         CancellationToken cancellationToken = default)

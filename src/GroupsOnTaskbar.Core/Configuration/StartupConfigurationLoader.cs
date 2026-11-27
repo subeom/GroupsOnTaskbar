@@ -8,19 +8,20 @@ public sealed class StartupConfigurationLoader(IGroupStore groupStore)
 
     public async Task<StartupConfigurationLoadResult> LoadAsync(CancellationToken cancellationToken = default)
     {
-        try
+        var state = await _groupStore.LoadStateAsync(cancellationToken).ConfigureAwait(false);
+        return state.Kind switch
         {
-            var configuration = await _groupStore.LoadAsync(cancellationToken).ConfigureAwait(false);
-            return StartupConfigurationLoadResult.Loaded(configuration);
-        }
-        catch (CorruptConfigurationException exception)
-        {
-            return StartupConfigurationLoadResult.RequiresDecision(
+            ConfigurationLoadKind.Missing
+                => StartupConfigurationLoadResult.Loaded(LauncherConfiguration.Empty),
+            ConfigurationLoadKind.Loaded or ConfigurationLoadKind.MigratedFromV1
+                when state.Configuration is not null
+                => StartupConfigurationLoadResult.Loaded(state.Configuration),
+            _ => StartupConfigurationLoadResult.RequiresDecision(
                 new StartupConfigurationRecovery(
                     _groupStore,
-                    exception.SettingsPath,
-                    exception.Reasons));
-        }
+                    state.SettingsPath,
+                    state.Reasons))
+        };
     }
 }
 

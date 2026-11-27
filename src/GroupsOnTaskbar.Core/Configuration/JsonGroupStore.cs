@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using GroupsOnTaskbar.Core.Models;
@@ -10,6 +11,8 @@ public sealed class JsonGroupStore : IGroupStore
 {
     private static readonly JsonTypeInfo<LauncherConfiguration> LauncherConfigurationTypeInfo =
         LauncherConfigurationJsonContext.Default.LauncherConfiguration;
+    private static readonly JsonTypeInfo<LegacyLauncherConfiguration> LegacyConfigurationTypeInfo =
+        LauncherConfigurationJsonContext.Default.LegacyLauncherConfiguration;
 
     private readonly string _rootPath;
     private readonly string _settingsPath;
@@ -26,77 +29,230 @@ public sealed class JsonGroupStore : IGroupStore
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public async Task<LauncherConfiguration> LoadAsync(CancellationToken cancellationToken = default)
+    public async Task<LauncherConfiguration> LoadAsync(
+        CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_settingsPath))
+        var state = await LoadStateAsync(cancellationToken).ConfigureAwait(false);
+
+        return state.Kind switch
         {
-            return LauncherConfiguration.Empty;
+            ConfigurationLoadKind.Loaded or ConfigurationLoadKind.MigratedFromV1
+                when state.Configuration is not null => state.Configuration,
+            ConfigurationLoadKind.Missing => LauncherConfiguration.Empty,
+            ConfigurationLoadKind.Unreadable => throw new IOException(
+                $"The launcher configuration could not be read: {string.Join("; ", state.Reasons)}"),
+            _ => throw new CorruptConfigurationException(
+                state.SettingsPath,
+                state.Reasons)
+        };
+    }
+
+    public async Task<ConfigurationLoadState> LoadStateAsync(
+        CancellationToken cancellationToken = default)
+    {
+        byte[] bytes;
+        try
+        {
+            bytes = await File.ReadAllBytesAsync(
+                _settingsPath,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException exception)
+        {
+            return MissingOrUnreadableRoot(exception);
+        }
+        catch (DirectoryNotFoundException exception)
+        {
+            return MissingOrUnreadableRoot(exception);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return State(
+                ConfigurationLoadKind.Unreadable,
+                reasons: [exception.Message]);
+        }
+        catch (IOException exception)
+        {
+            return State(
+                ConfigurationLoadKind.Unreadable,
+                reasons: [exception.Message]);
         }
 
         try
         {
-            await using var stream = new FileStream(
-                _settingsPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 4096,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            using var document = JsonDocument.Parse(bytes);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return State(
+                    ConfigurationLoadKind.Corrupt,
+                    reasons: ["document: The configuration root must be a JSON object."]);
+            }
 
-            var configuration = await JsonSerializer.DeserializeAsync(
-                stream,
-                LauncherConfigurationTypeInfo,
-                cancellationToken);
+            if (!document.RootElement.TryGetProperty("schemaVersion", out var schemaElement)
+                || schemaElement.ValueKind != JsonValueKind.Number
+                || !schemaElement.TryGetInt32(out var schemaVersion))
+            {
+                return State(
+                    ConfigurationLoadKind.Corrupt,
+                    reasons: ["schemaVersion: A valid integer schema version is required."]);
+            }
 
+            if (schemaVersion == LegacyLauncherConfiguration.SchemaVersionOne)
+            {
+                var legacy = JsonSerializer.Deserialize(bytes, LegacyConfigurationTypeInfo);
+                if (legacy is null)
+                {
+                    return State(
+                        ConfigurationLoadKind.Corrupt,
+                        reasons: ["document: The v1 configuration document is null."]);
+                }
+
+                try
+                {
+                    var migrated = V1ConfigurationMigrator.Migrate(legacy);
+                    return State(
+                        ConfigurationLoadKind.MigratedFromV1,
+                        migrated);
+                }
+                catch (ArgumentException exception)
+                {
+                    return State(
+                        ConfigurationLoadKind.Corrupt,
+                        reasons: [exception.Message]);
+                }
+            }
+
+            if (schemaVersion != LauncherConfiguration.CurrentSchemaVersion)
+            {
+                return State(
+                    ConfigurationLoadKind.UnsupportedSchema,
+                    reasons:
+                    [
+                        $"schemaVersion: Schema version '{schemaVersion}' is not supported."
+                    ]);
+            }
+
+            var configuration = JsonSerializer.Deserialize(
+                bytes,
+                LauncherConfigurationTypeInfo);
             if (configuration is null)
             {
-                throw new CorruptConfigurationException(
-                    _settingsPath,
-                    ["document: The configuration document is null."]);
+                return State(
+                    ConfigurationLoadKind.Corrupt,
+                    reasons: ["document: The configuration document is null."]);
             }
 
             var issues = ConfigurationValidator.Validate(configuration);
             if (issues.Count > 0)
             {
-                throw new CorruptConfigurationException(
-                    _settingsPath,
-                    [.. issues.Select(issue => $"{issue.Field}: {issue.Message}")]);
+                return State(
+                    ConfigurationLoadKind.Corrupt,
+                    reasons: FormatIssues(issues));
             }
 
-            return configuration;
-        }
-        catch (CorruptConfigurationException)
-        {
-            throw;
+            return State(
+                ConfigurationLoadKind.Loaded,
+                configuration);
         }
         catch (JsonException exception)
         {
-            throw new CorruptConfigurationException(_settingsPath, [exception.Message], exception);
+            return State(
+                ConfigurationLoadKind.Corrupt,
+                reasons: [exception.Message]);
         }
     }
 
-    public async Task SaveAsync(LauncherConfiguration configuration, CancellationToken cancellationToken = default)
+    public async Task SaveAsync(
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var issues = ConfigurationValidator.Validate(configuration);
         if (issues.Count > 0)
         {
             throw new ArgumentException(
-                $"The configuration is invalid: {string.Join("; ", issues.Select(issue => $"{issue.Field}: {issue.Message}"))}",
+                $"The configuration is invalid: {string.Join("; ", FormatIssues(issues))}",
+                nameof(configuration));
+        }
+
+        var normalized = ConfigurationValidator.Normalize(configuration);
+        issues = ConfigurationValidator.Validate(normalized);
+        if (issues.Count > 0)
+        {
+            throw new ArgumentException(
+                $"The configuration is invalid after normalization: {string.Join("; ", FormatIssues(issues))}",
                 nameof(configuration));
         }
 
         Directory.CreateDirectory(_rootPath);
+        await WriteJsonAtomicallyAsync(
+            _settingsPath,
+            normalized,
+            overwrite: true,
+            cancellationToken).ConfigureAwait(false);
+    }
 
-        string? temporaryPath = null;
+    public async Task<string> BackUpAndResetAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(_rootPath);
+
+        byte[] originalBytes;
+        try
+        {
+            originalBytes = await File.ReadAllBytesAsync(
+                _settingsPath,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException exception)
+        {
+            throw new IOException(
+                $"The configuration file '{_settingsPath}' does not exist, so it cannot be backed up.",
+                exception);
+        }
+        catch (DirectoryNotFoundException exception)
+        {
+            throw new IOException(
+                $"The configuration file '{_settingsPath}' does not exist, so it cannot be backed up.",
+                exception);
+        }
+
+        var timestamp = _timeProvider
+            .GetUtcNow()
+            .UtcDateTime
+            .ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var backupPath = Path.Combine(
+            _rootPath,
+            $"settings-v1.corrupt-{timestamp}.json");
+
+        await WriteBytesAtomicallyAsync(
+            backupPath,
+            originalBytes,
+            overwrite: false,
+            cancellationToken).ConfigureAwait(false);
+        await VerifyBackupAsync(
+            backupPath,
+            originalBytes,
+            cancellationToken).ConfigureAwait(false);
+
+        await SaveAsync(LauncherConfiguration.Empty, cancellationToken)
+            .ConfigureAwait(false);
+        return backupPath;
+    }
+
+    private async Task WriteJsonAtomicallyAsync(
+        string destinationPath,
+        LauncherConfiguration configuration,
+        bool overwrite,
+        CancellationToken cancellationToken)
+    {
+        var temporaryPath = CreateTemporaryPath(destinationPath);
 
         try
         {
-            temporaryPath = Path.Combine(
-                _rootPath,
-                $"{Path.GetFileNameWithoutExtension(SettingsFileName)}.{Guid.NewGuid():N}.tmp");
-
             await using (var stream = new FileStream(
                 temporaryPath,
                 FileMode.CreateNew,
@@ -109,40 +265,110 @@ public sealed class JsonGroupStore : IGroupStore
                     stream,
                     configuration,
                     LauncherConfigurationTypeInfo,
-                    cancellationToken);
-                await stream.FlushAsync(cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temporaryPath, _settingsPath, overwrite: true);
+            File.Move(temporaryPath, destinationPath, overwrite);
         }
         finally
         {
-            if (!string.IsNullOrEmpty(temporaryPath) && File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
+            DeleteTemporaryFile(temporaryPath);
         }
     }
 
-    public async Task<string> BackUpAndResetAsync(CancellationToken cancellationToken = default)
+    private async Task WriteBytesAtomicallyAsync(
+        string destinationPath,
+        byte[] bytes,
+        bool overwrite,
+        CancellationToken cancellationToken)
     {
-        string backupPath = string.Empty;
+        var temporaryPath = CreateTemporaryPath(destinationPath);
 
-        if (File.Exists(_settingsPath))
+        try
         {
-            Directory.CreateDirectory(_rootPath);
+            await using (var stream = new FileStream(
+                temporaryPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 4096,
+                FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
+            }
 
-            var timestamp = _timeProvider
-                .GetUtcNow()
-                .UtcDateTime
-                .ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            File.Move(temporaryPath, destinationPath, overwrite);
+        }
+        finally
+        {
+            DeleteTemporaryFile(temporaryPath);
+        }
+    }
 
-            backupPath = Path.Combine(_rootPath, $"settings-v1.{timestamp}.corrupt.json");
-            File.Move(_settingsPath, backupPath);
+    private static async Task VerifyBackupAsync(
+        string backupPath,
+        byte[] expectedBytes,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(
+            backupPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 4096,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (stream.Length != expectedBytes.LongLength)
+        {
+            throw new IOException(
+                $"The configuration backup length does not match the source ({stream.Length} != {expectedBytes.LongLength}).");
         }
 
-        await SaveAsync(LauncherConfiguration.Empty, cancellationToken);
-        return backupPath;
+        var backupHash = await SHA256.HashDataAsync(
+            stream,
+            cancellationToken).ConfigureAwait(false);
+        var expectedHash = SHA256.HashData(expectedBytes);
+        if (!CryptographicOperations.FixedTimeEquals(backupHash, expectedHash))
+        {
+            throw new IOException(
+                "The configuration backup SHA-256 does not match the source.");
+        }
     }
+
+    private static string CreateTemporaryPath(string destinationPath)
+        => Path.Combine(
+            Path.GetDirectoryName(destinationPath)!,
+            $".{Path.GetFileName(destinationPath)}.{Guid.NewGuid():N}.tmp");
+
+    private static void DeleteTemporaryFile(string temporaryPath)
+    {
+        if (File.Exists(temporaryPath))
+        {
+            File.Delete(temporaryPath);
+        }
+    }
+
+    private ConfigurationLoadState State(
+        ConfigurationLoadKind kind,
+        LauncherConfiguration? configuration = null,
+        IReadOnlyList<string>? reasons = null)
+        => new(
+            kind,
+            configuration,
+            _settingsPath,
+            reasons ?? Array.Empty<string>());
+
+    private ConfigurationLoadState MissingOrUnreadableRoot(IOException exception)
+        => File.Exists(_rootPath)
+            ? State(
+                ConfigurationLoadKind.Unreadable,
+                reasons: [exception.Message])
+            : State(ConfigurationLoadKind.Missing);
+
+    private static IReadOnlyList<string> FormatIssues(
+        IReadOnlyList<ValidationIssue> issues)
+        => issues.Select(issue => $"{issue.Field}: {issue.Message}").ToArray();
 }
