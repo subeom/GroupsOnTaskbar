@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -13,11 +14,14 @@ public sealed class JsonGroupStore : IGroupStore
         LauncherConfigurationJsonContext.Default.LauncherConfiguration;
     private static readonly JsonTypeInfo<LegacyLauncherConfiguration> LegacyConfigurationTypeInfo =
         LauncherConfigurationJsonContext.Default.LegacyLauncherConfiguration;
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> SettingsWriterLocks =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private readonly string _rootPath;
     private readonly string _settingsPath;
     private readonly TimeProvider _timeProvider;
     private readonly JsonGroupStoreTestHooks? _testHooks;
+    private readonly SemaphoreSlim _writerLock;
 
     public const string SettingsFileName = "settings-v1.json";
 
@@ -33,10 +37,13 @@ public sealed class JsonGroupStore : IGroupStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
 
-        _rootPath = rootPath;
-        _settingsPath = Path.Combine(rootPath, SettingsFileName);
+        _settingsPath = Path.GetFullPath(Path.Combine(rootPath, SettingsFileName));
+        _rootPath = Path.GetDirectoryName(_settingsPath)!;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _testHooks = testHooks;
+        _writerLock = SettingsWriterLocks.GetOrAdd(
+            _settingsPath,
+            static _ => new SemaphoreSlim(1, 1));
     }
 
     public async Task<LauncherConfiguration> LoadAsync(
@@ -177,6 +184,22 @@ public sealed class JsonGroupStore : IGroupStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+
+        await _writerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await SaveCoreAsync(configuration, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writerLock.Release();
+        }
+    }
+
+    private async Task SaveCoreAsync(
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
         var issues = ConfigurationValidator.Validate(configuration);
@@ -207,51 +230,63 @@ public sealed class JsonGroupStore : IGroupStore
     public async Task<string> BackUpAndResetAsync(
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(_rootPath);
-
-        byte[] originalBytes;
+        await _writerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            originalBytes = await File.ReadAllBytesAsync(
-                _settingsPath,
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(_rootPath);
+
+            byte[] originalBytes;
+            try
+            {
+                originalBytes = await File.ReadAllBytesAsync(
+                    _settingsPath,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (FileNotFoundException exception)
+            {
+                throw new IOException(
+                    $"The configuration file '{_settingsPath}' does not exist, so it cannot be backed up.",
+                    exception);
+            }
+            catch (DirectoryNotFoundException exception)
+            {
+                throw new IOException(
+                    $"The configuration file '{_settingsPath}' does not exist, so it cannot be backed up.",
+                    exception);
+            }
+
+            var timestamp = _timeProvider
+                .GetUtcNow()
+                .UtcDateTime
+                .ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            var backupPath = Path.Combine(
+                _rootPath,
+                $"settings-v1.corrupt-{timestamp}.json");
+
+            await WriteBytesAtomicallyAsync(
+                backupPath,
+                originalBytes,
+                overwrite: false,
                 cancellationToken).ConfigureAwait(false);
+            _testHooks?.BeforeBackupVerification?.Invoke(backupPath);
+            await VerifyBackupAsync(
+                backupPath,
+                originalBytes,
+                cancellationToken).ConfigureAwait(false);
+            await VerifySourceUnchangedAsync(
+                originalBytes,
+                cancellationToken).ConfigureAwait(false);
+
+            await SaveCoreAsync(
+                LauncherConfiguration.Empty,
+                cancellationToken).ConfigureAwait(false);
+            return backupPath;
         }
-        catch (FileNotFoundException exception)
+        finally
         {
-            throw new IOException(
-                $"The configuration file '{_settingsPath}' does not exist, so it cannot be backed up.",
-                exception);
+            _writerLock.Release();
         }
-        catch (DirectoryNotFoundException exception)
-        {
-            throw new IOException(
-                $"The configuration file '{_settingsPath}' does not exist, so it cannot be backed up.",
-                exception);
-        }
-
-        var timestamp = _timeProvider
-            .GetUtcNow()
-            .UtcDateTime
-            .ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        var backupPath = Path.Combine(
-            _rootPath,
-            $"settings-v1.corrupt-{timestamp}.json");
-
-        await WriteBytesAtomicallyAsync(
-            backupPath,
-            originalBytes,
-            overwrite: false,
-            cancellationToken).ConfigureAwait(false);
-        _testHooks?.BeforeBackupVerification?.Invoke(backupPath);
-        await VerifyBackupAsync(
-            backupPath,
-            originalBytes,
-            cancellationToken).ConfigureAwait(false);
-
-        await SaveAsync(LauncherConfiguration.Empty, cancellationToken)
-            .ConfigureAwait(false);
-        return backupPath;
     }
 
     private async Task WriteJsonAtomicallyAsync(
@@ -348,6 +383,45 @@ public sealed class JsonGroupStore : IGroupStore
         {
             throw new IOException(
                 "The configuration backup SHA-256 does not match the source.");
+        }
+    }
+
+    private async Task VerifySourceUnchangedAsync(
+        byte[] originalBytes,
+        CancellationToken cancellationToken)
+    {
+        byte[] currentBytes;
+        try
+        {
+            currentBytes = await File.ReadAllBytesAsync(
+                _settingsPath,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException exception)
+        {
+            throw new IOException(
+                $"The configuration file '{_settingsPath}' changed, went missing, or became unreadable after its backup was verified, so reset was not performed.",
+                exception);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new IOException(
+                $"The configuration file '{_settingsPath}' changed, went missing, or became unreadable after its backup was verified, so reset was not performed.",
+                exception);
+        }
+
+        if (currentBytes.LongLength != originalBytes.LongLength)
+        {
+            throw new IOException(
+                $"The configuration file '{_settingsPath}' changed after its backup was verified; reset was not performed ({currentBytes.LongLength} != {originalBytes.LongLength} bytes).");
+        }
+
+        var currentHash = SHA256.HashData(currentBytes);
+        var originalHash = SHA256.HashData(originalBytes);
+        if (!CryptographicOperations.FixedTimeEquals(currentHash, originalHash))
+        {
+            throw new IOException(
+                $"The configuration file '{_settingsPath}' changed after its backup was verified; reset was not performed (SHA-256 mismatch).");
         }
     }
 

@@ -269,6 +269,38 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task BackUpAndResetAsync_WhenSourceChangesAfterBackup_AbortsReset()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        var newerBytes = """{"schemaVersion":99,"revision":"new"}"""u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        string? publishedBackupPath = null;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeBackupVerification = backupPath =>
+            {
+                publishedBackupPath = backupPath;
+                File.WriteAllBytes(settingsPath, newerBytes);
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            hooks);
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+
+        Assert.Contains("changed", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(publishedBackupPath);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(publishedBackupPath));
+        Assert.Equal(newerBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
     public async Task BackupAndReset_WhenPublishedBackupFailsVerification_DoesNotResetOriginal()
     {
         using var temporaryDirectory = new TemporaryDirectory();
@@ -379,6 +411,87 @@ public sealed class JsonGroupStoreTests
         Assert.Equal(previousBytes, await File.ReadAllBytesAsync(settingsPath));
         Assert.Equivalent(ConfigurationValidator.Normalize(previousConfiguration), loaded);
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, ".*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_SerializesSaveFromDifferentInstance()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        using var firstMoveEntered = new ManualResetEventSlim();
+        using var releaseFirstMove = new ManualResetEventSlim();
+        using var secondMoveEntered = new ManualResetEventSlim();
+        using var secondSaveStarted = new ManualResetEventSlim();
+        var secondConfiguration = CreateConfiguration();
+        var firstStore = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeMove = (_, destinationPath) =>
+                {
+                    if (!string.Equals(
+                            Path.GetFullPath(destinationPath),
+                            settingsPath,
+                            StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    firstMoveEntered.Set();
+                    if (!releaseFirstMove.Wait(TimeSpan.FromSeconds(10)))
+                    {
+                        throw new IOException("Timed out waiting to release the first settings move.");
+                    }
+                }
+            });
+        var secondStore = new JsonGroupStore(
+            Path.Combine(temporaryDirectory.Path, "."),
+            timeProvider: null,
+            testHooks: new JsonGroupStoreTestHooks
+            {
+                BeforeMove = (_, destinationPath) =>
+                {
+                    if (string.Equals(
+                        Path.GetFullPath(destinationPath),
+                        settingsPath,
+                        StringComparison.Ordinal))
+                    {
+                        secondMoveEntered.Set();
+                    }
+                }
+            });
+
+        var firstReset = Task.Run(() => firstStore.BackUpAndResetAsync());
+        var firstReachedMove = firstMoveEntered.Wait(TimeSpan.FromSeconds(10));
+        var secondSave = Task.Run(async () =>
+        {
+            secondSaveStarted.Set();
+            await secondStore.SaveAsync(secondConfiguration);
+        });
+        var secondReachedStart = secondSaveStarted.Wait(TimeSpan.FromSeconds(10));
+        var secondReachedMoveBeforeRelease =
+            secondMoveEntered.Wait(TimeSpan.FromSeconds(1));
+        var secondCompletedBeforeRelease = secondSave.IsCompleted;
+        releaseFirstMove.Set();
+        await Task.WhenAll(firstReset, secondSave);
+        var backupPath = await firstReset;
+
+        Assert.True(firstReachedMove, "The first writer never reached its blocked move.");
+        Assert.True(secondReachedStart, "The second writer never started.");
+        Assert.False(
+            secondReachedMoveBeforeRelease,
+            "The second writer published while the first writer held the settings path.");
+        Assert.False(
+            secondCompletedBeforeRelease,
+            "The second writer completed while the first writer held the settings path.");
+        Assert.True(secondMoveEntered.IsSet, "The second writer did not publish after release.");
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.Equivalent(
+            ConfigurationValidator.Normalize(secondConfiguration),
+            await secondStore.LoadAsync());
     }
 
     [Fact]
