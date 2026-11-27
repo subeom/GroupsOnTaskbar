@@ -1,5 +1,4 @@
 using System.Text.Json.Serialization;
-using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.Core.Models;
 
@@ -121,7 +120,7 @@ public sealed record AppShortcut(
             DisplayName,
             SortOrder,
             new TargetPlatformBindings(
-                CreateWindowsTargetBinding(TargetPath),
+                WindowsTargetBindingTransitions.Create(TargetPath),
                 null))
     {
     }
@@ -134,38 +133,32 @@ public sealed record AppShortcut(
             ?? string.Empty;
         init
         {
-            PlatformBindings = PlatformBindings.Windows is not null
-                ? WindowsTargetPathPolicy.AreEqual(PlatformBindings.Windows.Path, value)
+            if (PlatformBindings.Windows is not null)
+            {
+                var transitionedBinding =
+                    WindowsTargetBindingTransitions.Transition(PlatformBindings.Windows, value);
+                PlatformBindings = ReferenceEquals(transitionedBinding, PlatformBindings.Windows)
                     ? PlatformBindings
                     : PlatformBindings with
                     {
-                        Windows = CreateWindowsTargetBinding(value)
-                    }
-                : PlatformBindings.MacOs is not null
-                    ? PlatformBindings with
-                    {
-                        MacOs = PlatformBindings.MacOs with { BundlePath = value }
-                    }
-                    : new TargetPlatformBindings(
-                        Windows: CreateWindowsTargetBinding(value),
-                        MacOs: null);
+                        Windows = transitionedBinding
+                    };
+            }
+            else if (PlatformBindings.MacOs is not null)
+            {
+                PlatformBindings = PlatformBindings with
+                {
+                    MacOs = PlatformBindings.MacOs with { BundlePath = value }
+                };
+            }
+            else
+            {
+                PlatformBindings = new TargetPlatformBindings(
+                    Windows: WindowsTargetBindingTransitions.Create(value),
+                    MacOs: null);
+            }
         }
     }
-
-    private static WindowsTargetBinding CreateWindowsTargetBinding(string targetPath)
-    {
-        var kind = GetWindowsTargetKind(targetPath);
-        return new WindowsTargetBinding(
-            kind,
-            targetPath,
-            kind == WindowsTargetKind.Executable ? targetPath : null,
-            null);
-    }
-
-    private static WindowsTargetKind GetWindowsTargetKind(string targetPath)
-        => targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-            ? WindowsTargetKind.ShellLink
-            : WindowsTargetKind.Executable;
 }
 
 public sealed record TargetPlatformBindings(

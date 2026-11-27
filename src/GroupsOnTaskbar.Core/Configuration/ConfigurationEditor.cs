@@ -76,7 +76,7 @@ public sealed class ConfigurationEditor
 
     public Guid AddShortcut(Guid groupId, string displayName, string targetPath)
     {
-        var binding = CreateWindowsTargetBinding(targetPath);
+        var binding = WindowsTargetBindingTransitions.Create(targetPath);
         return AddShortcutCore(groupId, displayName, binding, nameof(targetPath));
     }
 
@@ -121,31 +121,15 @@ public sealed class ConfigurationEditor
         var groupIndex = FindGroupIndex(groupId);
         var shortcutIndex = FindShortcutIndex(_groups[groupIndex], shortcutId);
         var existingBinding = _groups[groupIndex].Shortcuts[shortcutIndex].PlatformBindings.Windows!;
-        var preservesVerifiedIdentity =
-            WindowsTargetPathPolicy.AreEqual(existingBinding.Path, targetPath);
-        var preservesPackagedIdentity =
-            existingBinding.Kind == WindowsTargetKind.PackagedApplication
-            && preservesVerifiedIdentity;
-        var kind = preservesPackagedIdentity
-            ? existingBinding.Kind
-            : ShortcutTargetValidator.ClassifyPath(targetPath);
-        var binding = existingBinding with
-        {
-            Kind = kind,
-            Path = targetPath,
-            LastVerifiedResolvedPath = preservesPackagedIdentity
-                ? existingBinding.LastVerifiedResolvedPath
-                : GetLastVerifiedResolvedPath(existingBinding, targetPath, kind),
-            AppUserModelId = preservesVerifiedIdentity ? existingBinding.AppUserModelId : null,
-            PackageFamilyName = preservesVerifiedIdentity ? existingBinding.PackageFamilyName : null
-        };
+        var binding = WindowsTargetBindingTransitions.Transition(existingBinding, targetPath);
 
         UpdateShortcutCore(
             groupIndex,
             shortcutIndex,
             displayName,
             binding,
-            nameof(targetPath));
+            nameof(targetPath),
+            preserveCompleteBinding: ReferenceEquals(binding, existingBinding));
     }
 
     public void UpdateShortcut(
@@ -169,7 +153,8 @@ public sealed class ConfigurationEditor
         int shortcutIndex,
         string displayName,
         WindowsTargetBinding binding,
-        string bindingParameterName)
+        string bindingParameterName,
+        bool preserveCompleteBinding = false)
     {
         var trimmedName = ValidateAndTrimName(
             displayName,
@@ -183,6 +168,10 @@ public sealed class ConfigurationEditor
                 .Where(existing => existing.Id != shortcut.Id)
                 .Select(existing => existing.PlatformBindings.Windows!.Path),
             bindingParameterName);
+        if (preserveCompleteBinding)
+        {
+            normalizedBinding = shortcut.PlatformBindings.Windows!;
+        }
 
         var updatedGroups = CloneGroups(_groups);
         var updatedShortcuts = NormalizeShortcuts(updatedGroups[groupIndex].Shortcuts);
@@ -285,34 +274,6 @@ public sealed class ConfigurationEditor
             Path = normalizedTargetPath,
             LastVerifiedResolvedPath = normalizedResolvedPath
         };
-    }
-
-    private static WindowsTargetBinding CreateWindowsTargetBinding(string targetPath)
-    {
-        var kind = ShortcutTargetValidator.ClassifyPath(targetPath);
-        return new WindowsTargetBinding(
-            kind,
-            targetPath,
-            kind == WindowsTargetKind.Executable ? targetPath : null,
-            null);
-    }
-
-    private static string? GetLastVerifiedResolvedPath(
-        WindowsTargetBinding existing,
-        string targetPath,
-        WindowsTargetKind kind)
-    {
-        if (kind == WindowsTargetKind.Executable)
-        {
-            return targetPath;
-        }
-
-        return existing.Kind == WindowsTargetKind.ShellLink
-            && WindowsTargetPathPolicy.AreEqual(existing.Path, targetPath)
-            && existing.LastVerifiedResolvedPath is not null
-            && !WindowsTargetPathPolicy.AreEqual(existing.LastVerifiedResolvedPath, targetPath)
-                ? existing.LastVerifiedResolvedPath
-                : null;
     }
 
     private static string ValidateAndTrimName(string value, int maximumLength, string paramName, string label)

@@ -144,13 +144,14 @@ public sealed class ConfigurationEditorTests
                 0,
                 CreateShortcut(firstShortcutId, "Tool A", @"C:\Apps\ToolA.exe", 0),
                 CreateShortcut(secondShortcutId, "Tool B", @"C:\Apps\ToolB.exe", 1)));
+        var originalBinding = editor.Snapshot.Groups[0].Shortcuts[0].PlatformBindings.Windows;
 
         editor.UpdateShortcut(groupId, firstShortcutId, "  Tool A Updated  ", @"c:\apps\toola.exe");
 
         var snapshot = editor.Snapshot;
         var updatedShortcut = snapshot.Groups[0].Shortcuts.Single(shortcut => shortcut.Id == firstShortcutId);
         Assert.Equal("Tool A Updated", updatedShortcut.DisplayName);
-        Assert.Equal(@"c:\apps\toola.exe", updatedShortcut.TargetPath);
+        Assert.Equal(originalBinding, updatedShortcut.PlatformBindings.Windows);
         AssertValid(editor);
 
         var unsupported = Assert.Throws<ArgumentException>(() =>
@@ -252,6 +253,44 @@ public sealed class ConfigurationEditorTests
         Assert.Equal(resolvedPath, binding.LastVerifiedResolvedPath);
         Assert.Equal("Contoso.Editor!Editor", binding.AppUserModelId);
         Assert.Equal("Contoso.Editor_123", binding.PackageFamilyName);
+    }
+
+    [Fact]
+    public void UpdateShortcut_WhenExecutableAliasPathIsUnchanged_PreservesCompleteBinding()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var aliasPath = @"C:\Alias\App.exe";
+        var resolvedPath = @"C:\Physical\App.exe";
+        var binding = new WindowsTargetBinding(
+            WindowsTargetKind.Executable,
+            aliasPath,
+            resolvedPath,
+            "Contoso.App!App",
+            "Contoso.App_123");
+        var editor = CreateEditor(
+            CreateGroup(
+                groupId,
+                "Applications",
+                0,
+                new AppShortcut(
+                    shortcutId,
+                    "Alias app",
+                    0,
+                    new TargetPlatformBindings(binding, null))));
+
+        editor.UpdateShortcut(groupId, shortcutId, "Renamed alias app", aliasPath);
+
+        var updatedShortcut = Assert.Single(Assert.Single(editor.Snapshot.Groups).Shortcuts);
+        var updatedBinding = updatedShortcut.PlatformBindings.Windows;
+        Assert.Equal("Renamed alias app", updatedShortcut.DisplayName);
+        Assert.NotNull(updatedBinding);
+        Assert.Equal(binding, updatedBinding);
+        Assert.Equal(WindowsTargetKind.Executable, updatedBinding.Kind);
+        Assert.Equal(resolvedPath, updatedBinding.LastVerifiedResolvedPath);
+        Assert.Equal("Contoso.App!App", updatedBinding.AppUserModelId);
+        Assert.Equal("Contoso.App_123", updatedBinding.PackageFamilyName);
+        AssertValid(editor);
     }
 
     [Fact]
