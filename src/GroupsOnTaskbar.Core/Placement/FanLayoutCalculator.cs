@@ -92,6 +92,11 @@ public static class FanLayoutCalculator
              iconSize >= MinimumIconSizeDip;
              iconSize--)
         {
+            var nominalLayout = CalculateForNominalIconSize(
+                itemCount,
+                edge,
+                labelMode,
+                iconSize);
             var fittingCandidates = new List<ExpandedViewportCandidate>(2);
             var tightLayout = CalculateTightItems(
                 itemCount,
@@ -102,7 +107,11 @@ public static class FanLayoutCalculator
             if (FitsViewport(
                     tightLayout,
                     availableWidthDip,
-                    availableHeightDip))
+                    availableHeightDip)
+                && TryCalculateMaximumExpansion(
+                    tightLayout,
+                    nominalLayout,
+                    out var tightMaximumExpansion))
             {
                 fittingCandidates.Add(
                     MaximizeViewportExpansion(
@@ -110,7 +119,8 @@ public static class FanLayoutCalculator
                         labelMode,
                         edge,
                         availableWidthDip,
-                        availableHeightDip));
+                        availableHeightDip,
+                        tightMaximumExpansion));
             }
 
             var compactLayout = CalculateFitItems(
@@ -122,7 +132,11 @@ public static class FanLayoutCalculator
             if (FitsViewport(
                     compactLayout,
                     availableWidthDip,
-                    availableHeightDip))
+                    availableHeightDip)
+                && TryCalculateMaximumExpansion(
+                    compactLayout,
+                    nominalLayout,
+                    out var compactMaximumExpansion))
             {
                 fittingCandidates.Add(
                     MaximizeViewportExpansion(
@@ -131,11 +145,24 @@ public static class FanLayoutCalculator
                         edge,
                         availableWidthDip,
                         availableHeightDip,
-                        isCompact: true));
+                        compactMaximumExpansion));
             }
 
             if (fittingCandidates.Count > 0)
             {
+                if (iconSize == DefaultIconSizeDip
+                    && FitsViewport(
+                        nominalLayout,
+                        availableWidthDip,
+                        availableHeightDip)
+                    && fittingCandidates.All(candidate =>
+                        ComponentwiseDominates(
+                            nominalLayout,
+                            candidate.Layout)))
+                {
+                    return nominalLayout;
+                }
+
                 return SelectBestViewportCandidate(
                     fittingCandidates,
                     availableWidthDip,
@@ -163,26 +190,48 @@ public static class FanLayoutCalculator
         TaskbarEdge edge,
         double availableWidthDip,
         double availableHeightDip,
-        bool isCompact = false)
+        double? maximumExpansion = null)
     {
         if (layout.Items.All(
                 item => item.XDip == 0
                     && item.YDip == 0
                     && item.RadiusDip == 0))
         {
-            return new ExpandedViewportCandidate(layout, 1, isCompact);
+            return new ExpandedViewportCandidate(layout, 1);
+        }
+
+        if (maximumExpansion is not null
+            && (!double.IsFinite(maximumExpansion.Value)
+                || maximumExpansion.Value < 1))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maximumExpansion),
+                maximumExpansion,
+                "The maximum viewport expansion must be finite and at least one.");
         }
 
         var largestFittingExpansion = 1.0;
         var bestLayout = layout;
-        var firstFailingExpansion = 2.0;
+        var firstFailingExpansion = maximumExpansion ?? 2.0;
         var firstFailingLayout = ExpandFromPivot(
             layout,
             labelMode,
             edge,
             firstFailingExpansion);
 
-        while (FitsViewport(
+        if (maximumExpansion is not null
+            && FitsViewport(
+                firstFailingLayout,
+                availableWidthDip,
+                availableHeightDip))
+        {
+            return new ExpandedViewportCandidate(
+                firstFailingLayout,
+                firstFailingExpansion);
+        }
+
+        while (maximumExpansion is null
+               && FitsViewport(
                    firstFailingLayout,
                    availableWidthDip,
                    availableHeightDip))
@@ -224,8 +273,7 @@ public static class FanLayoutCalculator
 
         return new ExpandedViewportCandidate(
             bestLayout,
-            largestFittingExpansion,
-            isCompact);
+            largestFittingExpansion);
     }
 
     private static FanLayoutResult SelectBestViewportCandidate(
@@ -233,9 +281,10 @@ public static class FanLayoutCalculator
         double availableWidthDip,
         double availableHeightDip)
     {
-        // Keep family priority ahead of slack and expansion at each icon size.
         return candidates
-            .OrderBy(candidate => candidate.IsCompact)
+            .OrderByDescending(candidate =>
+                candidate.Layout.VisualWidthDip
+                * candidate.Layout.VisualHeightDip)
             .ThenBy(candidate =>
                 CalculateNormalizedViewportSlack(
                     candidate.Layout,
@@ -253,6 +302,59 @@ public static class FanLayoutCalculator
     {
         return ((availableWidthDip - layout.VisualWidthDip) / availableWidthDip)
             + ((availableHeightDip - layout.VisualHeightDip) / availableHeightDip);
+    }
+
+    private static bool TryCalculateMaximumExpansion(
+        FanLayoutResult layout,
+        FanLayoutResult nominalLayout,
+        out double maximumExpansion)
+    {
+        var maximumRadius = layout.Items.Max(item => item.RadiusDip);
+        var nominalMaximumRadius = nominalLayout.Items.Max(item => item.RadiusDip);
+
+        if (maximumRadius <= 0 || nominalMaximumRadius <= 0)
+        {
+            maximumExpansion = 1;
+            return layout.Items.All(
+                item => item.XDip == 0
+                    && item.YDip == 0
+                    && item.RadiusDip == 0);
+        }
+
+        if (maximumRadius > nominalMaximumRadius)
+        {
+            maximumExpansion = 1;
+            return false;
+        }
+
+        maximumExpansion = nominalMaximumRadius / maximumRadius;
+        return double.IsFinite(maximumExpansion)
+            && maximumExpansion >= 1;
+    }
+
+    private static bool ComponentwiseDominates(
+        FanLayoutResult nominalLayout,
+        FanLayoutResult candidateLayout)
+    {
+        return nominalLayout.VisualWidthDip >= candidateLayout.VisualWidthDip
+            && nominalLayout.VisualHeightDip >= candidateLayout.VisualHeightDip;
+    }
+
+    private static FanLayoutResult CalculateForNominalIconSize(
+        int itemCount,
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode,
+        double iconSizeDip)
+    {
+        var labelChordAdjustment = GetLabelAdjustmentDip(labelMode);
+        return CalculateItems(
+            itemCount,
+            edge,
+            labelMode,
+            iconSizeDip,
+            BaseRadiusDip,
+            OuterTierStepDip,
+            MinimumItemChordDip + labelChordAdjustment);
     }
 
     private static FanLayoutResult CalculateFitItems(
@@ -1286,8 +1388,7 @@ public static class FanLayoutCalculator
 
     private readonly record struct ExpandedViewportCandidate(
         FanLayoutResult Layout,
-        double Expansion,
-        bool IsCompact = false);
+        double Expansion);
 
     private readonly record struct RadiusRange(double Start, double End)
         : IComparable<RadiusRange>

@@ -189,6 +189,31 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Theory]
+    [MemberData(nameof(FootprintCases))]
+    public void CalculateForViewport_WithGenerousSingleItem_RetainsExactNominalGeometry(
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode)
+    {
+        var nominal = FanLayoutCalculator.Calculate(1, edge, labelMode);
+        var result = FanLayoutCalculator.CalculateForViewport(
+            1,
+            edge,
+            labelMode,
+            availableWidthDip: 2000,
+            availableHeightDip: 2000);
+        var nominalItem = Assert.Single(nominal.Items);
+        var item = Assert.Single(result.Items);
+
+        AssertViewportFit(result, labelMode, edge, 1, 2000, 2000);
+        Assert.Equal(240, item.RadiusDip);
+        Assert.Equal(nominalItem, item);
+        Assert.Equal(nominal.PivotXOffsetDip, result.PivotXOffsetDip);
+        Assert.Equal(nominal.PivotYOffsetDip, result.PivotYOffsetDip);
+        Assert.Equal(nominal.VisualWidthDip, result.VisualWidthDip);
+        Assert.Equal(nominal.VisualHeightDip, result.VisualHeightDip);
+    }
+
+    [Theory]
     [InlineData(7)]
     [InlineData(14)]
     [InlineData(24)]
@@ -695,6 +720,60 @@ public sealed class FanLayoutCalculatorTests
             later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
             $"Growing width from {priorWidthDip:0.###} to " +
             $"{laterWidthDip:0.###} collapsed height from " +
+            $"{prior.VisualHeightDip:0.########} to " +
+            $"{later.VisualHeightDip:0.########} DIP.");
+    }
+
+    [Fact]
+    public void CalculateForViewport_EightItemBottomHover_HeightGrowth_DoesNotCollapseEnvelope()
+    {
+        const double availableWidthDip = 1000;
+        const double priorHeightDip = 312.5;
+        const double laterHeightDip = 315;
+        const double toleranceDip = 1e-8;
+        var prior = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip,
+            priorHeightDip);
+        var later = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip,
+            laterHeightDip);
+
+        AssertViewportFit(
+            prior,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            8,
+            availableWidthDip,
+            priorHeightDip);
+        AssertViewportFit(
+            later,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            8,
+            availableWidthDip,
+            laterHeightDip);
+        Assert.All(
+            prior.Items,
+            item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
+        Assert.All(
+            later.Items,
+            item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
+        Assert.True(
+            later.VisualWidthDip + toleranceDip >= prior.VisualWidthDip,
+            $"Growing height from {priorHeightDip:0.###} to " +
+            $"{laterHeightDip:0.###} collapsed width from " +
+            $"{prior.VisualWidthDip:0.########} to " +
+            $"{later.VisualWidthDip:0.########} DIP.");
+        Assert.True(
+            later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
+            $"Growing height from {priorHeightDip:0.###} to " +
+            $"{laterHeightDip:0.###} collapsed height from " +
             $"{prior.VisualHeightDip:0.########} to " +
             $"{later.VisualHeightDip:0.########} DIP.");
     }
