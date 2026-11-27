@@ -23,4 +23,10 @@ public sealed record LaunchResult(
         : this(status, null, null, userMessage, null)
     {
     }
+
+    public void Deconstruct(out LaunchStatus status, out string? userMessage)
+    {
+        status = Status;
+        userMessage = UserMessage;
+    }
 }

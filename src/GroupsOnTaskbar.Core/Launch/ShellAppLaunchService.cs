@@ -17,11 +17,25 @@ public sealed class ShellAppLaunchService(
             ? WindowsTargetKind.ShellLink
             : WindowsTargetKind.Executable;
 
-        return Launch(new WindowsTargetBinding(kind, targetPath!, null, null));
+        return Launch(
+            new WindowsTargetBinding(kind, targetPath!, null, null),
+            CancellationToken.None);
     }
 
     public LaunchResult Launch(WindowsTargetBinding binding)
+        => Launch(binding, CancellationToken.None);
+
+    public Task<LaunchResult> LaunchAsync(
+        WindowsTargetBinding binding,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(Launch(binding, cancellationToken));
+
+    private LaunchResult Launch(
+        WindowsTargetBinding binding,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (binding is null
             || !WindowsTargetPathPolicy.TryNormalize(binding.Path, out var normalizedTargetPath)
             || !IsSupportedBinding(binding.Kind, normalizedTargetPath))
@@ -40,45 +54,18 @@ public sealed class ShellAppLaunchService(
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var receipt = shellExecutor.Execute(normalizedTargetPath);
             return MapReceipt(receipt);
         }
         catch (UnauthorizedAccessException)
         {
-            return LaunchResultOf(
-                LaunchStatus.AccessDenied,
-                "Windows denied access to this shortcut.",
-                5);
-        }
-        catch (Win32Exception exception) when (exception.NativeErrorCode == 5)
-        {
-            return LaunchResultOf(
-                LaunchStatus.AccessDenied,
-                "Windows denied access to this shortcut.",
-                exception.NativeErrorCode);
-        }
-        catch (Win32Exception exception) when (exception.NativeErrorCode == 740)
-        {
-            return LaunchResultOf(
-                LaunchStatus.ElevationRequired,
-                "Windows requires elevation to start this shortcut.",
-                exception.NativeErrorCode);
+            return MapNativeError(5);
         }
         catch (Win32Exception exception)
         {
-            return LaunchResultOf(
-                LaunchStatus.LaunchRejected,
-                "Windows could not start this shortcut.",
-                exception.NativeErrorCode);
+            return MapNativeError(exception.NativeErrorCode);
         }
-    }
-
-    public Task<LaunchResult> LaunchAsync(
-        WindowsTargetBinding binding,
-        CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(Launch(binding));
     }
 
     private static bool IsSupportedBinding(
@@ -128,15 +115,29 @@ public sealed class ShellAppLaunchService(
                 when receipt.ProcessId is null && receipt.NativeErrorCode is null
                 => new LaunchResult(LaunchStatus.AcceptedUnconfirmed),
             ShellExecutionStatus.Rejected when receipt.ProcessId is null
-                => LaunchResultOf(
-                    LaunchStatus.LaunchRejected,
-                    "Windows could not start this shortcut.",
-                    receipt.NativeErrorCode),
+                => MapNativeError(receipt.NativeErrorCode),
             _ => LaunchResultOf(
                 LaunchStatus.LaunchRejected,
                 "Windows returned an invalid launch receipt.")
         };
     }
+
+    private static LaunchResult MapNativeError(int? nativeErrorCode)
+        => nativeErrorCode switch
+        {
+            5 => LaunchResultOf(
+                LaunchStatus.AccessDenied,
+                "Windows denied access to this shortcut.",
+                nativeErrorCode),
+            740 => LaunchResultOf(
+                LaunchStatus.ElevationRequired,
+                "Windows requires elevation to start this shortcut.",
+                nativeErrorCode),
+            _ => LaunchResultOf(
+                LaunchStatus.LaunchRejected,
+                "Windows could not start this shortcut.",
+                nativeErrorCode)
+        };
 
     private static LaunchResult LaunchResultOf(
         LaunchStatus status,

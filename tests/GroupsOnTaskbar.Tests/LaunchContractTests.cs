@@ -70,4 +70,31 @@ public sealed class LaunchContractTests
             result,
             new LaunchResult(LaunchStatus.LaunchRejected, "x"));
     }
+
+    [Fact]
+    public void LaunchResult_LegacyTwoFieldDeconstructionReturnsStatusAndMessage()
+    {
+        var result = new LaunchResult(
+            LaunchStatus.AccessDenied,
+            "Windows denied access to this shortcut.");
+
+        var (status, userMessage) = result;
+
+        Assert.Equal(result.Status, status);
+        Assert.Equal(result.UserMessage, userMessage);
+    }
+
+    [Fact]
+    public void LaunchResult_RecordEqualityAndWithExpressionsRemainAvailable()
+    {
+        var result = new LaunchResult(
+            LaunchStatus.Started,
+            4242,
+            null,
+            null,
+            DateTimeOffset.UtcNow);
+
+        Assert.Equal(result, result with { });
+        Assert.NotEqual(result, result with { UserMessage = "Started." });
+    }
 }

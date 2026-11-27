@@ -25,6 +25,10 @@ public sealed class LauncherWindowController
     private readonly Action? _settingsRequestHandler;
 
     private bool _isVisible;
+    private bool _isLaunchInFlight;
+    private long _visibilityGeneration;
+    private long _launchRequestGeneration;
+    private long _activeLaunchRequest;
 
     public LauncherWindowController(
         MainWindow window,
@@ -56,8 +60,14 @@ public sealed class LauncherWindowController
 
     public void Hide()
     {
-        _appWindow.Hide();
+        if (!_isVisible)
+        {
+            return;
+        }
+
         _isVisible = false;
+        _visibilityGeneration++;
+        _appWindow.Hide();
     }
 
     private void ConfigureWindow()
@@ -93,6 +103,11 @@ public sealed class LauncherWindowController
 
     private void ShowAdjacentToTaskbar()
     {
+        if (_isVisible)
+        {
+            return;
+        }
+
         var cursor = NativeMethods.GetCursorPosition();
         var displayArea = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
         var monitor = ToScreenRect(displayArea.OuterBounds);
@@ -111,10 +126,12 @@ public sealed class LauncherWindowController
             gap);
 
         _appWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
+        _isVisible = true;
+        _visibilityGeneration++;
+
         _appWindow.Show();
         _window.Activate();
         _rootHost.Focus(FocusState.Programmatic);
-        _isVisible = true;
     }
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
@@ -127,29 +144,55 @@ public sealed class LauncherWindowController
 
     private async void OnShortcutInvoked(object? sender, ShortcutInvokedEventArgs e)
     {
-        var binding = CreateWindowsTargetBinding(e.Shortcut.TargetPath);
-        var result = await _appLaunchService.LaunchAsync(binding);
-        if (result.Status is LaunchStatus.Started or LaunchStatus.ActivatedExisting)
+        if (_isLaunchInFlight || !_isVisible)
         {
-            _window.ClearStatus();
-            Hide();
             return;
         }
 
-        if (result.Status == LaunchStatus.AcceptedUnconfirmed)
+        var requestGeneration = ++_launchRequestGeneration;
+        var visibilityGeneration = _visibilityGeneration;
+        _activeLaunchRequest = requestGeneration;
+        _isLaunchInFlight = true;
+
+        try
         {
+            var binding = CreateWindowsTargetBinding(e.Shortcut.TargetPath);
+            var result = await _appLaunchService.LaunchAsync(binding);
+            if (visibilityGeneration != _visibilityGeneration || !_isVisible)
+            {
+                return;
+            }
+
+            if (result.Status is LaunchStatus.Started or LaunchStatus.ActivatedExisting)
+            {
+                _window.ClearStatus();
+                Hide();
+                return;
+            }
+
+            if (result.Status == LaunchStatus.AcceptedUnconfirmed)
+            {
+                _window.ShowStatus(
+                    "Launch not confirmed",
+                    result.UserMessage
+                        ?? "Windows accepted the launch request, but its result could not be confirmed.",
+                    InfoBarSeverity.Informational);
+                return;
+            }
+
             _window.ShowStatus(
-                "Launch not confirmed",
-                result.UserMessage
-                    ?? "Windows accepted the launch request, but its result could not be confirmed.",
-                InfoBarSeverity.Informational);
-            return;
+                "Launch failed",
+                result.UserMessage ?? "Windows could not start this shortcut.",
+                MapSeverity(result.Status));
         }
-
-        _window.ShowStatus(
-            "Launch failed",
-            result.UserMessage ?? "Windows could not start this shortcut.",
-            MapSeverity(result.Status));
+        finally
+        {
+            if (_activeLaunchRequest == requestGeneration)
+            {
+                _isLaunchInFlight = false;
+                _activeLaunchRequest = 0;
+            }
+        }
     }
 
     private void OnSettingsRequested(object? sender, EventArgs e)

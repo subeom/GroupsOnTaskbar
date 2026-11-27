@@ -150,6 +150,51 @@ public sealed class ShellAppLaunchServiceTests
     }
 
     [Fact]
+    public async Task LaunchAsync_WhenTokenIsAlreadyCancelled_ThrowsBeforeValidation()
+    {
+        var shellExecutor = new RecordingShellExecutor();
+        var fileExistenceWasChecked = false;
+        var service = new ShellAppLaunchService(
+            shellExecutor,
+            _ =>
+            {
+                fileExistenceWasChecked = true;
+                return true;
+            });
+        using var cancellationTokenSource = new CancellationTokenSource();
+        cancellationTokenSource.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => service.LaunchAsync(
+                Binding(WindowsTargetKind.Executable, "Paint.exe"),
+                cancellationTokenSource.Token));
+
+        Assert.False(fileExistenceWasChecked);
+        Assert.Empty(shellExecutor.Calls);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenFileExistenceCheckCancelsToken_DoesNotExecute()
+    {
+        var shellExecutor = new RecordingShellExecutor();
+        using var cancellationTokenSource = new CancellationTokenSource();
+        var service = new ShellAppLaunchService(
+            shellExecutor,
+            _ =>
+            {
+                cancellationTokenSource.Cancel();
+                return true;
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => service.LaunchAsync(
+                Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+                cancellationTokenSource.Token));
+
+        Assert.Empty(shellExecutor.Calls);
+    }
+
+    [Fact]
     public async Task LaunchAsync_NormalizesBindingPathBeforeExistenceCheckAndExecution()
     {
         string? checkedPath = null;
@@ -246,15 +291,21 @@ public sealed class ShellAppLaunchServiceTests
         Assert.Null(result.ConfirmedAtUtc);
     }
 
-    [Fact]
-    public async Task LaunchAsync_WhenReceiptIsRejected_PreservesNativeErrorCode()
+    [Theory]
+    [InlineData(5, LaunchStatus.AccessDenied, "Windows denied access to this shortcut.")]
+    [InlineData(740, LaunchStatus.ElevationRequired, "Windows requires elevation to start this shortcut.")]
+    [InlineData(87, LaunchStatus.LaunchRejected, "Windows could not start this shortcut.")]
+    public async Task LaunchAsync_WhenReceiptIsRejected_MapsNativeErrorCode(
+        int nativeErrorCode,
+        LaunchStatus expectedStatus,
+        string expectedMessage)
     {
         var shellExecutor = new RecordingShellExecutor
         {
             Receipt = new ShellExecutionReceipt(
                 ShellExecutionStatus.Rejected,
                 null,
-                87)
+                nativeErrorCode)
         };
         var service = new ShellAppLaunchService(shellExecutor, _ => true);
 
@@ -264,9 +315,9 @@ public sealed class ShellAppLaunchServiceTests
 
         Assert.Equal(
             LaunchResultOf(
-                LaunchStatus.LaunchRejected,
-                87,
-                "Windows could not start this shortcut."),
+                expectedStatus,
+                nativeErrorCode,
+                expectedMessage),
             result);
     }
 
