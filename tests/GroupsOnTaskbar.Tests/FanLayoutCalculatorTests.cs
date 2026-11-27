@@ -243,6 +243,66 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Fact]
+    public void CalculateForViewport_EightItemBottomHover_FitsImmediatelyAboveCompactMinimum()
+    {
+        const double availableWidthDip = 431.314452176;
+        const double availableHeightDip = 238.254167823;
+
+        var result = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip,
+            availableHeightDip);
+
+        AssertViewportFit(
+            result,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            8,
+            availableWidthDip,
+            availableHeightDip);
+    }
+
+    [Fact]
+    public void CalculateForViewport_EightItemBottomHover_AroundCompactBoundary_UsesMonotonicGeometry()
+    {
+        const double compactWidthDip = 431.313452176;
+        const double compactHeightDip = 238.253167823;
+        double? previousWidth = null;
+        double? previousHeight = null;
+
+        foreach (var increment in new[] { 0.001, 0.01, 0.1, 1, 10 })
+        {
+            var availableWidthDip = compactWidthDip + increment;
+            var availableHeightDip = compactHeightDip + increment;
+            var result = FanLayoutCalculator.CalculateForViewport(
+                8,
+                TaskbarEdge.Bottom,
+                LabelDisplayMode.HoverOrFocus,
+                availableWidthDip,
+                availableHeightDip);
+
+            AssertViewportFit(
+                result,
+                LabelDisplayMode.HoverOrFocus,
+                TaskbarEdge.Bottom,
+                8,
+                availableWidthDip,
+                availableHeightDip);
+
+            if (previousWidth is not null)
+            {
+                Assert.True(result.VisualWidthDip + 1e-8 >= previousWidth);
+                Assert.True(result.VisualHeightDip + 1e-8 >= previousHeight);
+            }
+
+            previousWidth = result.VisualWidthDip;
+            previousHeight = result.VisualHeightDip;
+        }
+    }
+
+    [Fact]
     public void CalculateForViewport_WithGenerousSpace_RetainsNominalGeometry()
     {
         var nominal = FanLayoutCalculator.Calculate(

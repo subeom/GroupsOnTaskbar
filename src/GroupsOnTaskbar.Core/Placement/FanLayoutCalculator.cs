@@ -89,6 +89,8 @@ public static class FanLayoutCalculator
              iconSize >= MinimumIconSizeDip;
              iconSize--)
         {
+            var useExpandingCompactLayout = false;
+
             // Fit mode uses reserved AABB separation only. A compact viewport may
             // shorten the nominal Euclidean chord while still keeping each footprint separate.
             var compactLayout = CalculateFitItems(
@@ -97,6 +99,17 @@ public static class FanLayoutCalculator
                 labelMode,
                 iconSize,
                 geometryScale: 0);
+
+            if (edge is TaskbarEdge.Left or TaskbarEdge.Right
+                && !FitsViewport(compactLayout, availableWidthDip, availableHeightDip))
+            {
+                compactLayout = CalculateCompactStaggeredItems(
+                    itemCount,
+                    edge,
+                    labelMode,
+                    iconSize);
+                useExpandingCompactLayout = true;
+            }
 
             if (iconSize == MinimumIconSizeDip)
             {
@@ -116,7 +129,8 @@ public static class FanLayoutCalculator
                 edge,
                 labelMode,
                 iconSize,
-                upperScale);
+                upperScale,
+                useExpandingCompactLayout ? compactLayout : null);
 
             if (FitsViewport(fullScaleLayout, availableWidthDip, availableHeightDip))
             {
@@ -133,7 +147,8 @@ public static class FanLayoutCalculator
                     edge,
                     labelMode,
                     iconSize,
-                    candidateScale);
+                    candidateScale,
+                    useExpandingCompactLayout ? compactLayout : null);
 
                 if (FitsViewport(candidate, availableWidthDip, availableHeightDip))
                 {
@@ -163,8 +178,17 @@ public static class FanLayoutCalculator
         TaskbarEdge edge,
         LabelDisplayMode labelMode,
         double iconSizeDip,
-        double geometryScale)
+        double geometryScale,
+        FanLayoutResult? expandingCompactLayout = null)
     {
+        if (expandingCompactLayout is not null)
+        {
+            return ExpandCompactItems(
+                expandingCompactLayout,
+                labelMode,
+                geometryScale);
+        }
+
         return CalculateFitItems(
             itemCount,
             edge,
@@ -179,6 +203,62 @@ public static class FanLayoutCalculator
         LabelDisplayMode labelMode,
         double iconSizeDip,
         double geometryScale)
+    {
+        var footprint = GetPlacementFootprint(iconSizeDip, labelMode);
+        var items = new List<FanItemPlacement>(itemCount);
+        var baseRadius = BaseRadiusDip * geometryScale;
+        var tierStep = OuterTierStepDip * geometryScale;
+        var previousRadius = 0.0;
+        var tierSeparation =
+            Math.Sqrt(
+                (footprint.WidthDip * footprint.WidthDip) +
+                (footprint.HeightDip * footprint.HeightDip)) +
+            CollisionClearanceDip;
+
+        foreach (var tier in PartitionItems(itemCount))
+        {
+            var angles = CreateTierAngles(tier);
+            var radius = baseRadius + (tierStep * tier.Tier);
+
+            if (tier.Tier > 0)
+            {
+                radius = Math.Max(radius, previousRadius + tierSeparation);
+            }
+
+            radius = MinimumAabbSeparatedTierRadius(
+                radius,
+                angles,
+                edge,
+                footprint);
+
+            for (var tierIndex = 0; tierIndex < angles.Count; tierIndex++)
+            {
+                var angle = angles[tierIndex];
+                var (x, y) = ToPivotCoordinates(edge, angle, radius);
+
+                items.Add(new FanItemPlacement(
+                    tier.StartIndex + tierIndex,
+                    tier.Tier,
+                    angle,
+                    radius,
+                    iconSizeDip,
+                    x,
+                    y));
+            }
+
+            previousRadius = radius;
+        }
+
+        items.Sort((left, right) => left.Index.CompareTo(right.Index));
+
+        return CreateItemResult(items, footprint);
+    }
+
+    private static FanLayoutResult CalculateCompactStaggeredItems(
+        int itemCount,
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode,
+        double iconSizeDip)
     {
         var footprint = GetPlacementFootprint(iconSizeDip, labelMode);
         var placementPlans = new List<FitItemPlan>(itemCount);
@@ -196,20 +276,17 @@ public static class FanLayoutCalculator
             }
         }
 
-        // Pack in the axis-aligned direction that most tightly contains each edge's fan.
         placementPlans.Sort((left, right) =>
             edge is TaskbarEdge.Left or TaskbarEdge.Right
                 ? CompareByAngleThenTier(left, right)
                 : left.Index.CompareTo(right.Index));
 
         var items = new List<FanItemPlacement>(itemCount);
-        var baseRadius = BaseRadiusDip * geometryScale;
-        var tierStep = OuterTierStepDip * geometryScale;
 
         foreach (var plan in placementPlans)
         {
             var radius = MinimumAabbSeparatedRadius(
-                baseRadius + (tierStep * plan.Tier),
+                0,
                 [plan.AngleDegrees],
                 items,
                 edge,
@@ -227,6 +304,27 @@ public static class FanLayoutCalculator
         }
 
         items.Sort((left, right) => left.Index.CompareTo(right.Index));
+
+        return CreateItemResult(items, footprint);
+    }
+
+    private static FanLayoutResult ExpandCompactItems(
+        FanLayoutResult compactLayout,
+        LabelDisplayMode labelMode,
+        double geometryScale)
+    {
+        var expansion = 1 + geometryScale;
+        var items = compactLayout.Items
+            .Select(item => new FanItemPlacement(
+                item.Index,
+                item.Tier,
+                item.AngleDegrees,
+                item.RadiusDip * expansion,
+                item.IconSizeDip,
+                item.XDip * expansion,
+                item.YDip * expansion))
+            .ToArray();
+        var footprint = GetPlacementFootprint(items[0].IconSizeDip, labelMode);
 
         return CreateItemResult(items, footprint);
     }
@@ -391,28 +489,11 @@ public static class FanLayoutCalculator
         TaskbarEdge edge,
         PlacementFootprint footprint)
     {
-        var radius = initialRadius;
-
-        for (var left = 0; left < angles.Count; left++)
-        {
-            var leftUnit = ToPivotCoordinates(edge, angles[left], 1);
-
-            for (var right = left + 1; right < angles.Count; right++)
-            {
-                var rightUnit = ToPivotCoordinates(edge, angles[right], 1);
-                var xComponent = Math.Abs(leftUnit.X - rightUnit.X);
-                var yComponent = Math.Abs(leftUnit.Y - rightUnit.Y);
-                var xRadius = xComponent > AxisCoefficientEpsilon
-                    ? (footprint.WidthDip + CollisionClearanceDip) / xComponent
-                    : double.PositiveInfinity;
-                var yRadius = yComponent > AxisCoefficientEpsilon
-                    ? (footprint.HeightDip + CollisionClearanceDip) / yComponent
-                    : double.PositiveInfinity;
-
-                radius = Math.Max(radius, Math.Min(xRadius, yRadius));
-            }
-        }
-
+        var radius = MinimumAabbSeparatedTierRadius(
+            initialRadius,
+            angles,
+            edge,
+            footprint);
         var forbiddenRadiusRanges = new List<RadiusRange>();
 
         foreach (var angle in angles)
@@ -452,6 +533,37 @@ public static class FanLayoutCalculator
             if (range.Start < radius && radius < range.End)
             {
                 radius = range.End;
+            }
+        }
+
+        return radius;
+    }
+
+    private static double MinimumAabbSeparatedTierRadius(
+        double initialRadius,
+        IReadOnlyList<double> angles,
+        TaskbarEdge edge,
+        PlacementFootprint footprint)
+    {
+        var radius = initialRadius;
+
+        for (var left = 0; left < angles.Count; left++)
+        {
+            var leftUnit = ToPivotCoordinates(edge, angles[left], 1);
+
+            for (var right = left + 1; right < angles.Count; right++)
+            {
+                var rightUnit = ToPivotCoordinates(edge, angles[right], 1);
+                var xComponent = Math.Abs(leftUnit.X - rightUnit.X);
+                var yComponent = Math.Abs(leftUnit.Y - rightUnit.Y);
+                var xRadius = xComponent > AxisCoefficientEpsilon
+                    ? (footprint.WidthDip + CollisionClearanceDip) / xComponent
+                    : double.PositiveInfinity;
+                var yRadius = yComponent > AxisCoefficientEpsilon
+                    ? (footprint.HeightDip + CollisionClearanceDip) / yComponent
+                    : double.PositiveInfinity;
+
+                radius = Math.Max(radius, Math.Min(xRadius, yRadius));
             }
         }
 
@@ -654,14 +766,6 @@ public static class FanLayoutCalculator
 
     private static double DegreesToRadians(double degrees) => degrees * Math.PI / 180;
 
-    private static int CompareByAngleThenTier(FitItemPlan left, FitItemPlan right)
-    {
-        var angleComparison = left.AngleDegrees.CompareTo(right.AngleDegrees);
-        return angleComparison != 0
-            ? angleComparison
-            : left.Tier.CompareTo(right.Tier);
-    }
-
     private static void ValidateEdge(TaskbarEdge edge)
     {
         if (!Enum.IsDefined(edge))
@@ -715,4 +819,12 @@ public static class FanLayoutCalculator
         int Index,
         int Tier,
         double AngleDegrees);
+
+    private static int CompareByAngleThenTier(FitItemPlan left, FitItemPlan right)
+    {
+        var angleComparison = left.AngleDegrees.CompareTo(right.AngleDegrees);
+        return angleComparison != 0
+            ? angleComparison
+            : left.Tier.CompareTo(right.Tier);
+    }
 }
