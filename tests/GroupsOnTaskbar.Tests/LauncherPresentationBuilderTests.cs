@@ -6,66 +6,75 @@ namespace GroupsOnTaskbar.Tests;
 public sealed class LauncherPresentationBuilderTests
 {
     [Fact]
-    public void Create_WhenConfigurationHasGroups_OrdersGroupsAndShortcutsAndSelectsFirstGroupByDefault()
+    public void Create_ProjectsEveryGroupAndShortcutInStableOrderWithEntryFileNames()
     {
-        var selectedGroupId = Guid.Parse("3D465112-E9E4-46E3-BD13-5B0A9DDB8D3A");
+        var firstById = Guid.Parse("10000000-0000-0000-0000-000000000001");
+        var secondById = Guid.Parse("20000000-0000-0000-0000-000000000001");
+        var laterByOrder = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var firstShortcutId = Guid.Parse("10000000-0000-0000-0000-000000000002");
+        var secondShortcutId = Guid.Parse("20000000-0000-0000-0000-000000000002");
+        var laterShortcutId = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var firstGroup = TestConfiguration.Group(
+            firstById,
+            "A group",
+            0,
+            TestConfiguration.WindowsShortcut(
+                laterShortcutId,
+                "Later",
+                @"C:\Apps\Later.exe",
+                order: 1),
+            TestConfiguration.WindowsShortcut(
+                secondShortcutId,
+                "Second",
+                @"C:\Apps\Second.exe",
+                order: 0),
+            TestConfiguration.WindowsShortcut(
+                firstShortcutId,
+                "First",
+                @"C:\Apps\First.exe",
+                order: 0)) with
+        {
+            EntryFileName = "A Entry.lnk"
+        };
         var configuration = new LauncherConfiguration(
             LauncherConfiguration.CurrentSchemaVersion,
             [
                 new AppGroup(
-                    selectedGroupId,
-                    "Utilities",
+                    laterByOrder,
+                    "Later group",
                     1,
+                    "Later Entry.lnk",
                     [
                         new AppShortcut(
-                            Guid.Parse("F93F88F5-2467-4F86-88D7-2B6F424E9034"),
-                            "Paint",
-                            @"C:\Apps\Paint.exe",
-                            2),
-                        new AppShortcut(
-                            Guid.Parse("44C0EE32-B257-4FCC-81DF-1CE6D56F94BF"),
-                            "Calculator",
-                            @"C:\Apps\Calc.exe",
+                            Guid.Parse("F03A0B97-4D73-48D2-9C3F-AEF2D3B6E722"),
+                            "Later target",
+                            @"C:\Apps\Later Group.exe",
                             0)
-                    ]),
-                new AppGroup(
-                    Guid.Parse("4499A613-D530-499D-B5D6-76AF46B1297D"),
-                    "Browsers",
-                    3,
-                    [
-                        new AppShortcut(
-                            Guid.Parse("B3DA977D-3E32-4CBE-8DCE-C3453126F4A2"),
-                            "Edge",
-                            @"C:\Apps\Edge.exe",
-                            0)
-                    ])
+                    ],
+                    GroupIconAppearance.Default),
+                TestConfiguration.Group(secondById, "Second group", 0) with
+                {
+                    EntryFileName = "Second Entry.lnk"
+                },
+                firstGroup
             ]);
 
         var presentation = LauncherPresentationBuilder.Create(
             configuration,
-            fileExists: path => path.EndsWith("Calc.exe", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith("Edge.exe", StringComparison.OrdinalIgnoreCase));
+            fileExists: path => !path.EndsWith("Second.exe", StringComparison.OrdinalIgnoreCase));
 
-        Assert.Collection(
-            presentation.Groups,
-            group =>
-            {
-                Assert.Equal(selectedGroupId, group.Id);
-                Assert.Collection(
-                    group.Shortcuts,
-                    shortcut =>
-                    {
-                        Assert.Equal("Calculator", shortcut.DisplayName);
-                        Assert.True(shortcut.IsAvailable);
-                    },
-                    shortcut =>
-                    {
-                        Assert.Equal("Paint", shortcut.DisplayName);
-                        Assert.False(shortcut.IsAvailable);
-                    });
-            },
-            group => Assert.Equal("Browsers", group.Name));
-        Assert.Equal(selectedGroupId, presentation.SelectedGroup?.Id);
+        Assert.Equal(
+            [firstById, secondById, laterByOrder],
+            presentation.Groups.Select(group => group.Id));
+        Assert.Equal(
+            ["A Entry.lnk", "Second Entry.lnk", "Later Entry.lnk"],
+            presentation.Groups.Select(group => group.EntryFileName));
+        Assert.Equal(
+            [firstShortcutId, secondShortcutId, laterShortcutId],
+            presentation.Groups[0].Shortcuts.Select(shortcut => shortcut.Id));
+        Assert.True(presentation.Groups[0].Shortcuts[0].IsAvailable);
+        Assert.False(presentation.Groups[0].Shortcuts[1].IsAvailable);
+        Assert.Equal(firstById, presentation.SelectedGroup?.Id);
         Assert.True(presentation.HasShortcuts);
     }
 
@@ -99,12 +108,13 @@ public sealed class LauncherPresentationBuilderTests
     [Fact]
     public void Create_WhenPreviousSelectionIsMissing_FallsBackToFirstOrderedGroup()
     {
-        var firstGroupId = Guid.Parse("0BB0E890-18D7-4206-BB3C-39AC1F84EFEB");
+        var firstGroupId = Guid.Parse("10000000-0000-0000-0000-000000000001");
         var configuration = new LauncherConfiguration(
             LauncherConfiguration.CurrentSchemaVersion,
             [
-                new AppGroup(Guid.Parse("792B0595-6D57-4A8E-AF01-825B0965974D"), "Browsers", 1, []),
-                new AppGroup(firstGroupId, "Utilities", 0, [])
+                new AppGroup(Guid.Parse("90000000-0000-0000-0000-000000000001"), "Later by ID", 0, []),
+                new AppGroup(Guid.Parse("00000000-0000-0000-0000-000000000001"), "Later by order", 1, []),
+                new AppGroup(firstGroupId, "First by ID", 0, [])
             ]);
 
         var presentation = LauncherPresentationBuilder.Create(
@@ -151,5 +161,63 @@ public sealed class LauncherPresentationBuilderTests
         Assert.Empty(presentation.Groups);
         Assert.Null(presentation.SelectedGroup);
         Assert.False(presentation.HasShortcuts);
+    }
+
+    [Fact]
+    public void Create_WhenTargetHasNoWindowsBinding_ThrowsInvalidOperationException()
+    {
+        var target = new AppShortcut(
+            Guid.NewGuid(),
+            "Mac only",
+            0,
+            new TargetPlatformBindings(
+                null,
+                new MacOsTargetBinding("/Applications/Mac Only.app", "com.example.mac-only", null)));
+        var group = TestConfiguration.Group(Guid.NewGuid(), "Work", target);
+
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => LauncherPresentationBuilder.Create(
+                TestConfiguration.V2(group),
+                fileExists: path => true));
+
+        Assert.Contains(target.Id.ToString(), exception.Message);
+    }
+
+    [Fact]
+    public void Create_SnapshotsConfigurationAndExposesReadOnlyCollections()
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "Target");
+        var group = TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut);
+        var groups = new[] { group };
+        var configuration = TestConfiguration.V2(groups);
+
+        var presentation = LauncherPresentationBuilder.Create(configuration, fileExists: path => true);
+        var expectedGroup = presentation.Groups[0];
+        var expectedShortcut = expectedGroup.Shortcuts[0];
+
+        groups[0] = group with { Name = "Changed group" };
+        group.Shortcuts[0] = shortcut with { DisplayName = "Changed target" };
+
+        Assert.Equal("Group", presentation.Groups[0].Name);
+        Assert.Equal("Target", presentation.Groups[0].Shortcuts[0].DisplayName);
+
+        var projectedGroups = Assert.IsAssignableFrom<IList<GroupPresentation>>(presentation.Groups);
+        var projectedShortcuts =
+            Assert.IsAssignableFrom<IList<ShortcutPresentation>>(presentation.Groups[0].Shortcuts);
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            projectedGroups[0] = expectedGroup;
+        });
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            projectedShortcuts[0] = expectedShortcut;
+        });
+    }
+
+    [Fact]
+    public void Create_WhenConfigurationIsNull_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(
+            () => LauncherPresentationBuilder.Create(null!, fileExists: path => true));
     }
 }

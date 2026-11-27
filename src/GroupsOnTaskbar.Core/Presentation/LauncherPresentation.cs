@@ -12,6 +12,7 @@ public sealed record LauncherPresentation(
 public sealed record GroupPresentation(
     Guid Id,
     string Name,
+    string EntryFileName,
     IReadOnlyList<ShortcutPresentation> Shortcuts);
 
 public sealed record ShortcutPresentation(

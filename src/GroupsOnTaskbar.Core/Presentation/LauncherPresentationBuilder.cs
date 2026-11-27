@@ -12,33 +12,45 @@ public static class LauncherPresentationBuilder
         ArgumentNullException.ThrowIfNull(configuration);
 
         var targetExists = fileExists ?? File.Exists;
-        var groups = configuration.Groups
+        var projectedGroups = configuration.Groups
             .OrderBy(group => group.SortOrder)
-            .ThenBy(group => group.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(group => group.Id)
-            .Select(group => new GroupPresentation(
-                group.Id,
-                group.Name,
-                group.Shortcuts
+            .Select(group =>
+            {
+                var shortcuts = group.Shortcuts
                     .OrderBy(shortcut => shortcut.SortOrder)
-                    .ThenBy(shortcut => shortcut.DisplayName, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(shortcut => shortcut.Id)
-                    .Select(shortcut => new ShortcutPresentation(
-                        shortcut.Id,
-                        shortcut.DisplayName,
-                        shortcut.TargetPath,
-                        targetExists(shortcut.TargetPath)))
-                    .ToArray()))
+                    .Select(shortcut =>
+                    {
+                        var windows = shortcut.PlatformBindings?.Windows
+                            ?? throw new InvalidOperationException(
+                                $"Target {shortcut.Id} has no Windows binding.");
+                        return new ShortcutPresentation(
+                            shortcut.Id,
+                            shortcut.DisplayName,
+                            windows.Path,
+                            targetExists(windows.Path));
+                    })
+                    .ToArray();
+                return new GroupPresentation(
+                    group.Id,
+                    group.Name,
+                    group.EntryFileName,
+                    Array.AsReadOnly(shortcuts));
+            })
             .ToArray();
 
-        var selectedGroupId = ResolveSelectedGroupId(groups, previousSelectedGroupId);
+        var groups = Array.AsReadOnly(projectedGroups);
+        var selectedGroupId = ResolveSelectedGroupId(configuration.Groups, previousSelectedGroupId);
         return new LauncherPresentation(groups, selectedGroupId);
     }
 
-    private static Guid? ResolveSelectedGroupId(
-        IReadOnlyList<GroupPresentation> groups,
+    public static Guid? ResolveSelectedGroupId(
+        IReadOnlyList<AppGroup> groups,
         Guid? previousSelectedGroupId)
     {
+        ArgumentNullException.ThrowIfNull(groups);
+
         if (groups.Count == 0)
         {
             return null;
@@ -50,6 +62,10 @@ public static class LauncherPresentationBuilder
             return groupId;
         }
 
-        return groups[0].Id;
+        return groups
+            .OrderBy(group => group.SortOrder)
+            .ThenBy(group => group.Id)
+            .First()
+            .Id;
     }
 }
