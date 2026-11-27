@@ -26,6 +26,21 @@ public sealed class ConfigurationValidatorTests
         Assert.Equal("schemaVersion", issue.Field);
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(99)]
+    public void Validate_WhenLabelDisplayModeIsUndefined_ReturnsLabelDisplayModeIssue(int value)
+    {
+        var configuration = LauncherConfiguration.Empty with
+        {
+            LabelDisplayMode = (LabelDisplayMode)value
+        };
+
+        var issues = ConfigurationValidator.Validate(configuration);
+
+        Assert.Contains(issues, issue => issue.Field == "labelDisplayMode");
+    }
+
     [Fact]
     public void Validate_WhenGroupNameAndTargetAreInvalid_ReturnsIssuesForBothFields()
     {
@@ -244,6 +259,106 @@ public sealed class ConfigurationValidatorTests
         Assert.Contains(
             issues,
             issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.packageFamilyName");
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(99)]
+    public void Validate_WhenWindowsTargetKindIsUndefined_ReturnsKindIssue(int value)
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "App") with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                new WindowsTargetBinding(
+                    (WindowsTargetKind)value,
+                    @"C:\Apps\App.exe",
+                    null,
+                    null),
+                null)
+        };
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut)));
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.kind");
+    }
+
+    [Theory]
+    [InlineData(WindowsTargetKind.Executable, @"C:\Apps\App.lnk")]
+    [InlineData(WindowsTargetKind.ShellLink, @"C:\Apps\App.exe")]
+    public void Validate_WhenWindowsTargetKindDoesNotMatchPath_ReturnsPathIssue(
+        WindowsTargetKind kind,
+        string path)
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "App") with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                new WindowsTargetBinding(kind, path, null, null),
+                null)
+        };
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut)));
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.path");
+    }
+
+    [Theory]
+    [InlineData(WindowsTargetKind.Executable, @"C:\Apps\App.EXE")]
+    [InlineData(WindowsTargetKind.ShellLink, @"C:\Apps\App.LNK")]
+    [InlineData(WindowsTargetKind.PackagedApplication, @"C:\Apps\Packaged.EXE")]
+    [InlineData(WindowsTargetKind.PackagedApplication, @"C:\Apps\Packaged.LNK")]
+    public void Validate_WhenWindowsTargetKindMatchesSupportedPath_ReturnsNoIssues(
+        WindowsTargetKind kind,
+        string path)
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "App") with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                new WindowsTargetBinding(
+                    kind,
+                    path,
+                    null,
+                    kind == WindowsTargetKind.PackagedApplication ? "Contoso.App!App" : null,
+                    kind == WindowsTargetKind.PackagedApplication ? "Contoso.App_123" : null),
+                null)
+        };
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut)));
+
+        Assert.Empty(issues);
+    }
+
+    [Fact]
+    public void Validate_WhenPackagedBindingPathHasUnsupportedExtension_ReturnsPathIssue()
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "Packaged") with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                new WindowsTargetBinding(
+                    WindowsTargetKind.PackagedApplication,
+                    @"C:\Apps\Packaged.cmd",
+                    null,
+                    "Contoso.App!App",
+                    "Contoso.App_123"),
+                null)
+        };
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut)));
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].shortcuts[0].platformBindings.windows.path");
     }
 
     [Fact]

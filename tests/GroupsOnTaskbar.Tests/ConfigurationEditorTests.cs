@@ -307,6 +307,83 @@ public sealed class ConfigurationEditorTests
         AssertValid(editor);
     }
 
+    [Theory]
+    [InlineData(@"C:\Apps\Contoso.New.exe", WindowsTargetKind.Executable, @"C:\Apps\Contoso.New.exe")]
+    [InlineData(@"C:\Links\Contoso.New.lnk", WindowsTargetKind.ShellLink, null)]
+    public void UpdateShortcut_WhenPackagedPathChanges_ClearsIdentityAndReclassifiesTarget(
+        string newPath,
+        WindowsTargetKind expectedKind,
+        string? expectedResolvedPath)
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var packagedBinding = new WindowsTargetBinding(
+            WindowsTargetKind.PackagedApplication,
+            @"C:\Program Files\WindowsApps\Contoso.App\App.exe",
+            @"C:\Program Files\WindowsApps\Contoso.App_1.0\App.exe",
+            "Contoso.App_123!App",
+            "Contoso.App_123");
+        var editor = CreateEditor(
+            CreateGroup(
+                groupId,
+                "Packaged apps",
+                0,
+                new AppShortcut(
+                    shortcutId,
+                    "Packaged app",
+                    0,
+                    new TargetPlatformBindings(packagedBinding, null))));
+
+        editor.UpdateShortcut(groupId, shortcutId, "New target", newPath);
+
+        var binding = Assert.Single(Assert.Single(editor.Snapshot.Groups).Shortcuts)
+            .PlatformBindings.Windows;
+        Assert.NotNull(binding);
+        Assert.Equal(expectedKind, binding.Kind);
+        Assert.Equal(newPath, binding.Path);
+        Assert.Equal(expectedResolvedPath, binding.LastVerifiedResolvedPath);
+        Assert.Null(binding.AppUserModelId);
+        Assert.Null(binding.PackageFamilyName);
+        AssertValid(editor);
+    }
+
+    [Fact]
+    public void UpdateShortcut_WithChangedWindowsBinding_PreservesExplicitVerifiedIdentity()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var editor = CreateEditor(
+            CreateGroup(
+                groupId,
+                "Packaged apps",
+                0,
+                new AppShortcut(
+                    shortcutId,
+                    "Packaged app",
+                    0,
+                    new TargetPlatformBindings(
+                        new WindowsTargetBinding(
+                            WindowsTargetKind.PackagedApplication,
+                            @"C:\Apps\Old.exe",
+                            @"C:\Apps\Old.exe",
+                            "Contoso.Old!App",
+                            "Contoso.Old_123"),
+                        null))));
+        var verifiedBinding = new WindowsTargetBinding(
+            WindowsTargetKind.PackagedApplication,
+            @"C:\Apps\New.exe",
+            @"C:\Apps\New.Resolved.exe",
+            "Contoso.New!App",
+            "Contoso.New_456");
+
+        editor.UpdateShortcut(groupId, shortcutId, "New packaged app", verifiedBinding);
+
+        Assert.Equal(
+            verifiedBinding,
+            Assert.Single(Assert.Single(editor.Snapshot.Groups).Shortcuts).PlatformBindings.Windows);
+        AssertValid(editor);
+    }
+
     [Fact]
     public void MoveShortcut_ReordersAndBoundaryMoveIsNoOp()
     {

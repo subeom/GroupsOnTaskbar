@@ -20,6 +20,13 @@ public static class ConfigurationValidator
             issues.Add(new ValidationIssue("schemaVersion", "The schema version is not supported."));
         }
 
+        if (!Enum.IsDefined(configuration.LabelDisplayMode))
+        {
+            issues.Add(new ValidationIssue(
+                "labelDisplayMode",
+                "The label display mode is not supported."));
+        }
+
         if (configuration.Groups is null)
         {
             issues.Add(new ValidationIssue("groups", "At least an empty groups collection is required."));
@@ -205,7 +212,8 @@ public static class ConfigurationValidator
 
         var binding = bindings.Windows;
         var windowsField = $"{bindingsField}.windows";
-        if (!TryNormalizeSupportedTargetPath(binding.Path, out var normalizedPath))
+        var isSupportedPath = TryNormalizeSupportedTargetPath(binding.Path, out var normalizedPath);
+        if (!isSupportedPath)
         {
             issues.Add(new ValidationIssue(
                 $"{windowsField}.path",
@@ -216,6 +224,20 @@ public static class ConfigurationValidator
             issues.Add(new ValidationIssue(
                 $"{windowsField}.path",
                 "The target already exists in this group."));
+        }
+
+        if (!Enum.IsDefined(binding.Kind))
+        {
+            issues.Add(new ValidationIssue(
+                $"{windowsField}.kind",
+                "The Windows target kind is not supported."));
+        }
+        else if (isSupportedPath
+            && !ShortcutTargetValidator.IsPathCompatibleWithKind(binding.Kind, normalizedPath))
+        {
+            issues.Add(new ValidationIssue(
+                $"{windowsField}.path",
+                "The target path extension must match the Windows target kind."));
         }
 
         if (binding.Kind == WindowsTargetKind.PackagedApplication)

@@ -121,19 +121,23 @@ public sealed class ConfigurationEditor
         var groupIndex = FindGroupIndex(groupId);
         var shortcutIndex = FindShortcutIndex(_groups[groupIndex], shortcutId);
         var existingBinding = _groups[groupIndex].Shortcuts[shortcutIndex].PlatformBindings.Windows!;
+        var preservesVerifiedIdentity =
+            WindowsTargetPathPolicy.AreEqual(existingBinding.Path, targetPath);
         var preservesPackagedIdentity =
             existingBinding.Kind == WindowsTargetKind.PackagedApplication
-            && WindowsTargetPathPolicy.AreEqual(existingBinding.Path, targetPath);
+            && preservesVerifiedIdentity;
         var kind = preservesPackagedIdentity
             ? existingBinding.Kind
-            : GetWindowsTargetKind(targetPath);
+            : ShortcutTargetValidator.ClassifyPath(targetPath);
         var binding = existingBinding with
         {
             Kind = kind,
             Path = targetPath,
             LastVerifiedResolvedPath = preservesPackagedIdentity
                 ? existingBinding.LastVerifiedResolvedPath
-                : GetLastVerifiedResolvedPath(existingBinding, targetPath, kind)
+                : GetLastVerifiedResolvedPath(existingBinding, targetPath, kind),
+            AppUserModelId = preservesVerifiedIdentity ? existingBinding.AppUserModelId : null,
+            PackageFamilyName = preservesVerifiedIdentity ? existingBinding.PackageFamilyName : null
         };
 
         UpdateShortcutCore(
@@ -244,6 +248,23 @@ public sealed class ConfigurationEditor
                 parameterName);
         }
 
+        if (!WindowsTargetPathPolicy.TryNormalize(binding.Path, out var normalizedTargetPath))
+        {
+            throw new ArgumentException("The selected target must use an absolute path.", parameterName);
+        }
+
+        if (!Enum.IsDefined(binding.Kind))
+        {
+            throw new ArgumentException("The Windows target kind is not supported.", parameterName);
+        }
+
+        if (!ShortcutTargetValidator.IsPathCompatibleWithKind(binding.Kind, normalizedTargetPath))
+        {
+            throw new ArgumentException(
+                "The target path extension must match the Windows target kind.",
+                parameterName);
+        }
+
         if (binding.Kind == WindowsTargetKind.PackagedApplication
             && (string.IsNullOrWhiteSpace(binding.AppUserModelId)
                 || string.IsNullOrWhiteSpace(binding.PackageFamilyName)))
@@ -251,11 +272,6 @@ public sealed class ConfigurationEditor
             throw new ArgumentException(
                 "Packaged targets require an application user model id and package family name.",
                 parameterName);
-        }
-
-        if (!WindowsTargetPathPolicy.TryNormalize(binding.Path, out var normalizedTargetPath))
-        {
-            throw new ArgumentException("The selected target must use an absolute path.", parameterName);
         }
 
         var normalizedResolvedPath = binding.LastVerifiedResolvedPath;
@@ -273,18 +289,13 @@ public sealed class ConfigurationEditor
 
     private static WindowsTargetBinding CreateWindowsTargetBinding(string targetPath)
     {
-        var kind = GetWindowsTargetKind(targetPath);
+        var kind = ShortcutTargetValidator.ClassifyPath(targetPath);
         return new WindowsTargetBinding(
             kind,
             targetPath,
             kind == WindowsTargetKind.Executable ? targetPath : null,
             null);
     }
-
-    private static WindowsTargetKind GetWindowsTargetKind(string targetPath)
-        => targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-            ? WindowsTargetKind.ShellLink
-            : WindowsTargetKind.Executable;
 
     private static string? GetLastVerifiedResolvedPath(
         WindowsTargetBinding existing,

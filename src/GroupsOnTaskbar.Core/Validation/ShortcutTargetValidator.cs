@@ -1,11 +1,17 @@
 using System.Collections.Generic;
 using System.IO;
+using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.Core.Validation;
 
 public static class ShortcutTargetValidator
 {
+    public static WindowsTargetKind ClassifyPath(string path)
+        => path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            ? WindowsTargetKind.ShellLink
+            : WindowsTargetKind.Executable;
+
     public static bool IsSupportedExtension(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -17,6 +23,18 @@ public static class ShortcutTargetValidator
         return extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
             || extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase);
     }
+
+    public static bool IsPathCompatibleWithKind(WindowsTargetKind kind, string normalizedPath)
+        => kind switch
+        {
+            WindowsTargetKind.Executable
+                => normalizedPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase),
+            WindowsTargetKind.ShellLink
+                => normalizedPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase),
+            WindowsTargetKind.PackagedApplication
+                => IsSupportedExtension(normalizedPath),
+            _ => false
+        };
 
     public static IReadOnlyList<ValidationIssue> ValidateForAdd(
         string path,
