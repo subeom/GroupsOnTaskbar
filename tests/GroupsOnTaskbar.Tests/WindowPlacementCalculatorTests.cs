@@ -414,22 +414,26 @@ public sealed class WindowPlacementCalculatorTests
         Assert.Equal(111, result.Height);
     }
 
-    [Fact]
-    public void CalculateEnvelope_ExactWidthAtOneHundredFortyPercent_DoesNotAddPixel()
+    [Theory]
+    [InlineData(1872, 1.4)]
+    [InlineData(1856, 1.75)]
+    public void CalculateEnvelope_ExactQuotientRoundTrip_DoesNotAddPixel(
+        int expectedWidth,
+        double scale)
     {
-        var workArea = new ScreenRect(0, 0, 1872, 1000);
+        var workArea = new ScreenRect(0, 0, expectedWidth, 1);
 
         var result = WindowPlacementCalculator.CalculateEnvelope(
             workArea,
             workArea,
-            cursorX: 936,
-            cursorY: 500,
-            visualWidthDip: 1872d / 1.4,
-            visualHeightDip: 100,
-            scale: 1.4,
+            cursorX: expectedWidth / 2,
+            cursorY: 0,
+            visualWidthDip: expectedWidth / scale,
+            visualHeightDip: 1 / scale,
+            scale,
             TaskbarEdge.Bottom);
 
-        Assert.Equal(1872, result.Width);
+        Assert.Equal(expectedWidth, result.Width);
         AssertInside(workArea, result);
     }
 
@@ -450,6 +454,44 @@ public sealed class WindowPlacementCalculatorTests
 
         Assert.Equal(1856, result.Height);
         AssertInside(workArea, result);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_FractionalWidthBeyondUlpTolerance_CeilsAndRejectsOverflow()
+    {
+        var workArea = new ScreenRect(0, 0, 1872, 1);
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            WindowPlacementCalculator.CalculateEnvelope(
+                workArea,
+                workArea,
+                cursorX: 936,
+                cursorY: 0,
+                visualWidthDip: 1872.0000000001,
+                visualHeightDip: 1,
+                scale: 1,
+                TaskbarEdge.Bottom));
+
+        Assert.Equal("visualWidthDip", exception.ParamName);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_FractionalWidthAboveIntMax_CeilsAndRejectsOverflowBeforeCast()
+    {
+        var screen = new ScreenRect(0, 0, int.MaxValue, 1);
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            WindowPlacementCalculator.CalculateEnvelope(
+                screen,
+                screen,
+                cursorX: 0,
+                cursorY: 0,
+                visualWidthDip: (double)int.MaxValue + 0.0001,
+                visualHeightDip: 1,
+                scale: 1,
+                TaskbarEdge.Bottom));
+
+        Assert.Equal("visualWidthDip", exception.ParamName);
     }
 
     [Fact]

@@ -172,9 +172,7 @@ public static class WindowPlacementCalculator
         }
 
         var nearest = Math.Round(product);
-        var tolerance = Math.Max(
-            1e-9,
-            Math.Max(Math.Abs(product), 1) * 1e-12);
+        var tolerance = FourUlpTolerance(product);
         var physicalSize = Math.Abs(product - nearest) <= tolerance
             ? nearest
             : Math.Ceiling(product);
@@ -185,6 +183,17 @@ public static class WindowPlacementCalculator
         }
 
         return checked((int)Math.Max(1, physicalSize));
+    }
+
+    private static double FourUlpTolerance(double value)
+    {
+        var magnitude = Math.Abs(value);
+        var next = Math.BitIncrement(magnitude);
+        var ulp = double.IsFinite(next)
+            ? next - magnitude
+            : magnitude - Math.BitDecrement(magnitude);
+
+        return ulp * 4;
     }
 
     private static void ThrowIfInvalidWorkArea(ScreenRect workArea)
