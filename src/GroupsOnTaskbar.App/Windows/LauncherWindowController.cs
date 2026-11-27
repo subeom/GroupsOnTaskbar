@@ -1,5 +1,6 @@
 using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.Core.Launch;
+using GroupsOnTaskbar.Core.Logging;
 using GroupsOnTaskbar.Core.Placement;
 using GroupsOnTaskbar_App;
 using Microsoft.UI.Windowing;
@@ -22,6 +23,7 @@ public sealed class LauncherWindowController
     private readonly ContentControl _rootHost;
     private readonly IAppLaunchService _appLaunchService;
     private readonly Action? _settingsRequestHandler;
+    private readonly IAppLogger? _logger;
 
     private bool _isVisible;
     private bool _isLaunchInFlight;
@@ -33,13 +35,15 @@ public sealed class LauncherWindowController
     public LauncherWindowController(
         MainWindow window,
         IAppLaunchService appLaunchService,
-        Action? settingsRequestHandler = null)
+        Action? settingsRequestHandler = null,
+        IAppLogger? logger = null)
     {
         _window = window;
         _appWindow = window.AppWindow;
         _rootHost = window.RootHost;
         _appLaunchService = appLaunchService;
         _settingsRequestHandler = settingsRequestHandler;
+        _logger = logger;
 
         ConfigureWindow();
         HookEvents();
@@ -194,6 +198,28 @@ public sealed class LauncherWindowController
             when (launchCancellation.IsCancellationRequested)
         {
             return;
+        }
+        catch (Exception exception)
+        {
+            if (visibilityGeneration == _visibilityGeneration && _isVisible)
+            {
+                _window.ShowStatus(
+                    "Launch failed",
+                    "The launcher encountered an unexpected launch error. The shortcut may still be running.",
+                    InfoBarSeverity.Error);
+            }
+
+            if (_logger is not null)
+            {
+                try
+                {
+                    await _logger.WriteAsync(nameof(LauncherWindowController), exception);
+                }
+                catch (Exception)
+                {
+                    // Logging is best effort and must not escape this event handler.
+                }
+            }
         }
         finally
         {

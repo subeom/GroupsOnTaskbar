@@ -68,7 +68,8 @@ public partial class App : Application
         _launcherWindowController = new LauncherWindowController(
             _mainWindow,
             launchService,
-            () => _settingsWindowController?.Open());
+            () => _settingsWindowController?.Open(),
+            _logger);
         _settingsWindowController = new SettingsWindowController(
             _launcherWindowController,
             _groupStore,
