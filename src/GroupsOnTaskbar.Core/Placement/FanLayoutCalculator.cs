@@ -22,7 +22,6 @@ public static class FanLayoutCalculator
     private const int CompactTierBracketDoublings = 32;
     private const double AxisCoefficientEpsilon = 1e-12;
     private const double CollisionClearanceDip = 1e-7;
-    private const double ComponentwiseDominanceToleranceDip = 1e-9;
 
     private const double EmptyNoticeCardWidthDip = 240;
     private const double EmptyNoticeCardHeightDip = 96;
@@ -87,94 +86,68 @@ public static class FanLayoutCalculator
                 noticeCard);
         }
 
-        FanLayoutResult? selectedLayout = null;
-        FanLayoutResult? nominalDefaultLayout = null;
-
-        for (var iconSize = MinimumIconSizeDip;
-             iconSize <= DefaultIconSizeDip;
-             iconSize++)
-        {
-            var nominalLayout = CalculateForNominalIconSize(
+        var nominalDefaultLayout = Calculate(
+            itemCount,
+            edge,
+            labelMode);
+        var nominalMinimumLayout = CalculateForNominalIconSize(
+            itemCount,
+            edge,
+            labelMode,
+            MinimumIconSizeDip);
+        var minimumLayout = itemCount <= 7
+            ? CalculateFitItems(
                 itemCount,
                 edge,
                 labelMode,
-                iconSize);
-            var fittingLayout = itemCount <= 7
-                ? CalculateFitItems(
-                    itemCount,
-                    edge,
-                    labelMode,
-                    iconSize)
-                : CalculateTightItems(
-                    itemCount,
-                    edge,
-                    labelMode,
-                    iconSize);
-
-            if (iconSize == DefaultIconSizeDip)
-            {
-                nominalDefaultLayout = nominalLayout;
-            }
-
-            if (!FitsViewport(
-                    fittingLayout,
-                    availableWidthDip,
-                    availableHeightDip)
-                || !TryCalculateMaximumExpansion(
-                    fittingLayout,
-                    nominalLayout,
-                    out var maximumExpansion))
-            {
-                if (iconSize == MinimumIconSizeDip)
-                {
-                    throw CreateViewportFitException(
-                        itemCount,
-                        edge,
-                        labelMode,
-                        availableWidthDip,
-                        availableHeightDip,
-                        fittingLayout);
-                }
-
-                continue;
-            }
-
-            var expandedLayout = MaximizeViewportExpansion(
-                fittingLayout,
-                labelMode,
+                MinimumIconSizeDip)
+            : CalculateTightItems(
+                itemCount,
                 edge,
+                labelMode,
+                MinimumIconSizeDip);
+
+        minimumLayout = ConstrainToNominalRadiusEnvelope(
+            minimumLayout,
+            nominalMinimumLayout,
+            labelMode,
+            edge,
+            out var maximumExpansion);
+
+        if (!FitsViewport(
+                minimumLayout,
+                availableWidthDip,
+                availableHeightDip))
+        {
+            throw CreateViewportFitException(
+                itemCount,
+                edge,
+                labelMode,
                 availableWidthDip,
                 availableHeightDip,
-                maximumExpansion);
-
-            if (selectedLayout is null
-                || ComponentwiseDominates(
-                    expandedLayout,
-                    selectedLayout))
-            {
-                selectedLayout = expandedLayout;
-            }
+                minimumLayout);
         }
 
-        if (selectedLayout is null)
-        {
-            throw new InvalidOperationException(
-                "The minimum supported layout did not establish a viewport candidate.");
-        }
+        var fittedMinimumLayout = MaximizeViewportExpansion(
+            minimumLayout,
+            labelMode,
+            edge,
+            availableWidthDip,
+            availableHeightDip,
+            maximumExpansion);
 
-        if (nominalDefaultLayout is not null
-            && FitsViewport(
+        if (FitsViewport(
                 nominalDefaultLayout,
                 availableWidthDip,
                 availableHeightDip)
             && ComponentwiseDominates(
                 nominalDefaultLayout,
-                selectedLayout))
+                fittedMinimumLayout))
         {
             return nominalDefaultLayout;
         }
 
-        return selectedLayout;
+        return fittedMinimumLayout;
     }
 
     private static FanLayoutResult MaximizeViewportExpansion(
@@ -247,44 +220,126 @@ public static class FanLayoutCalculator
         return bestLayout;
     }
 
-    private static bool TryCalculateMaximumExpansion(
+    private static FanLayoutResult ConstrainToNominalRadiusEnvelope(
         FanLayoutResult layout,
         FanLayoutResult nominalLayout,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge,
         out double maximumExpansion)
     {
-        var maximumRadius = layout.Items.Max(item => item.RadiusDip);
-        var nominalMaximumRadius = nominalLayout.Items.Max(item => item.RadiusDip);
-
-        if (maximumRadius <= 0 || nominalMaximumRadius <= 0)
+        if (layout.Items.Count == 0
+            || nominalLayout.Items.Count != layout.Items.Count)
         {
-            maximumExpansion = 1;
-            return layout.Items.All(
-                item => item.XDip == 0
-                    && item.YDip == 0
-                    && item.RadiusDip == 0);
+            throw new InvalidOperationException(
+                "The minimum viewport layout and its nominal radius reference " +
+                "must contain the same positive item count.");
         }
 
-        if (maximumRadius > nominalMaximumRadius)
+        maximumExpansion = double.PositiveInfinity;
+        FanItemPlacement? limitingItem = null;
+        FanItemPlacement? limitingNominalItem = null;
+
+        for (var index = 0; index < layout.Items.Count; index++)
         {
-            maximumExpansion = 1;
-            return false;
+            var item = layout.Items[index];
+            var nominalItem = nominalLayout.Items[index];
+
+            if (item.Index != nominalItem.Index
+                || item.Tier != nominalItem.Tier
+                || !double.IsFinite(item.RadiusDip)
+                || item.RadiusDip <= 0
+                || !double.IsFinite(nominalItem.RadiusDip)
+                || nominalItem.RadiusDip <= 0)
+            {
+                throw new InvalidOperationException(
+                    "The minimum viewport layout and its nominal radius " +
+                    "reference have incompatible measured geometry.");
+            }
+
+            var itemExpansion = nominalItem.RadiusDip / item.RadiusDip;
+
+            if (itemExpansion < maximumExpansion)
+            {
+                maximumExpansion = itemExpansion;
+                limitingItem = item;
+                limitingNominalItem = nominalItem;
+            }
         }
 
-        maximumExpansion = nominalMaximumRadius / maximumRadius;
-        return double.IsFinite(maximumExpansion)
-            && maximumExpansion >= 1;
+        maximumExpansion = DecrementUntilWithinRadiusEnvelope(
+            layout,
+            nominalLayout,
+            maximumExpansion);
+
+        if (maximumExpansion >= 1)
+        {
+            return layout;
+        }
+
+        FanLayoutResult constrainedLayout;
+
+        try
+        {
+            constrainedLayout = ExpandFromPivot(
+                layout,
+                labelMode,
+                edge,
+                maximumExpansion);
+        }
+        catch (InvalidOperationException exception)
+        {
+            var measuredItem = limitingItem
+                ?? throw new InvalidOperationException(
+                    "A limiting nominal radius item was not measured.");
+            var measuredNominalItem = limitingNominalItem
+                ?? throw new InvalidOperationException(
+                    "A limiting nominal radius reference was not measured.");
+
+            throw new InvalidOperationException(
+                $"The 44-DIP fixed-family item {measuredItem.Index} in tier " +
+                $"{measuredItem.Tier} measures {measuredItem.RadiusDip:R} DIP " +
+                $"against its nominal 44-DIP cap of " +
+                $"{measuredNominalItem.RadiusDip:R} DIP, and the required " +
+                "contraction is not AABB-safe.",
+                exception);
+        }
+
+        maximumExpansion = 1;
+        return constrainedLayout;
+    }
+
+    private static double DecrementUntilWithinRadiusEnvelope(
+        FanLayoutResult layout,
+        FanLayoutResult nominalLayout,
+        double expansion)
+    {
+        if (!double.IsFinite(expansion) || expansion <= 0)
+        {
+            throw new InvalidOperationException(
+                "The nominal 44-DIP radius envelope did not produce a " +
+                "positive finite viewport expansion.");
+        }
+
+        while (layout.Items
+               .Zip(
+                   nominalLayout.Items,
+                   (item, nominalItem) =>
+                       item.RadiusDip * expansion
+                           > nominalItem.RadiusDip)
+               .Any(exceedsCap => exceedsCap))
+        {
+            expansion = Math.BitDecrement(expansion);
+        }
+
+        return expansion;
     }
 
     private static bool ComponentwiseDominates(
-        FanLayoutResult candidateLayout,
-        FanLayoutResult selectedLayout)
+        FanLayoutResult nominalLayout,
+        FanLayoutResult fittedLayout)
     {
-        return candidateLayout.VisualWidthDip
-                + ComponentwiseDominanceToleranceDip
-                >= selectedLayout.VisualWidthDip
-            && candidateLayout.VisualHeightDip
-                + ComponentwiseDominanceToleranceDip
-                >= selectedLayout.VisualHeightDip;
+        return nominalLayout.VisualWidthDip >= fittedLayout.VisualWidthDip
+            && nominalLayout.VisualHeightDip >= fittedLayout.VisualHeightDip;
     }
 
     private static FanLayoutResult CalculateForNominalIconSize(

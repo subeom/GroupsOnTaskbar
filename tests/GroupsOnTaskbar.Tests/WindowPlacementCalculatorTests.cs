@@ -782,7 +782,12 @@ public sealed class WindowPlacementCalculatorTests
         const double envelopeToleranceDip = 1e-8;
 
         Assert.Equal(itemCount, fan.Items.Count);
-        Assert.All(fan.Items, item => Assert.InRange(item.IconSizeDip, 44, 58));
+        Assert.All(
+            fan.Items,
+            item => Assert.True(
+                item.IconSizeDip is 44 or 58,
+                $"Viewport fallback used unsupported icon size " +
+                $"{item.IconSizeDip:0.###} DIP."));
         Assert.InRange(
             fan.VisualWidthDip,
             0,
@@ -866,7 +871,12 @@ public sealed class WindowPlacementCalculatorTests
         var nominal = FanLayoutCalculator.Calculate(32, edge, labelMode);
 
         Assert.Equal(32, fan.Items.Count);
-        Assert.All(fan.Items, item => Assert.InRange(item.IconSizeDip, 44, 58));
+        Assert.All(
+            fan.Items,
+            item => Assert.True(
+                item.IconSizeDip is 44 or 58,
+                $"Viewport fallback used unsupported icon size " +
+                $"{item.IconSizeDip:0.###} DIP."));
         Assert.InRange(fan.VisualWidthDip, 0, availableWidthDip + tolerance);
         Assert.InRange(fan.VisualHeightDip, 0, availableHeightDip + tolerance);
         AssertTierOrderAndAngleCaps(fan, 32, labelMode, edge);

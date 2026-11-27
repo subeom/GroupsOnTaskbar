@@ -181,10 +181,10 @@ public sealed class FanLayoutCalculatorTests
             1,
             availableWidthDip,
             availableHeightDip);
-        Assert.Equal(58, item.IconSizeDip);
+        Assert.Equal(44, item.IconSizeDip);
         Assert.Equal(0, item.Tier);
         Assert.Equal(0, item.AngleDegrees);
-        Assert.InRange(item.RadiusDip, 239.899, 239.901);
+        AssertClose(240, item.RadiusDip);
         Assert.True(GetForwardCoordinate(item, edge) > 0);
     }
 
@@ -205,6 +205,7 @@ public sealed class FanLayoutCalculatorTests
         var item = Assert.Single(result.Items);
 
         AssertViewportFit(result, labelMode, edge, 1, 2000, 2000);
+        Assert.Equal(58, item.IconSizeDip);
         Assert.Equal(240, item.RadiusDip);
         Assert.Equal(nominalItem, item);
         Assert.Equal(nominal.PivotXOffsetDip, result.PivotXOffsetDip);
@@ -277,7 +278,7 @@ public sealed class FanLayoutCalculatorTests
             availableHeightDip: 2000);
 
         AssertViewportFit(result, labelMode, edge, 8, 2000, 2000);
-        Assert.All(result.Items, item => Assert.Equal(58, item.IconSizeDip));
+        Assert.All(result.Items, item => Assert.Equal(44, item.IconSizeDip));
         AssertStrictAnnularTierOrdering(result, edge);
     }
 
@@ -415,7 +416,7 @@ public sealed class FanLayoutCalculatorTests
             AssertTightTierRows(result, LabelDisplayMode.Hidden, edge);
         }
 
-        Assert.All(result.Items, item => Assert.Equal(58, item.IconSizeDip));
+        Assert.All(result.Items, item => Assert.Equal(44, item.IconSizeDip));
         AssertAnnularTierOrdering(result, edge);
     }
 
@@ -684,6 +685,91 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Fact]
+    public void CalculateForViewport_EightItemBottomAlways_HeightGrowthUsesStableMinimumFallback()
+    {
+        const double availableWidthDip = 580;
+        var shorter = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.Always,
+            availableWidthDip,
+            availableHeightDip: 560);
+        var taller = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.Always,
+            availableWidthDip,
+            availableHeightDip: 565);
+
+        AssertViewportFit(
+            shorter,
+            LabelDisplayMode.Always,
+            TaskbarEdge.Bottom,
+            8,
+            availableWidthDip,
+            560);
+        AssertViewportFit(
+            taller,
+            LabelDisplayMode.Always,
+            TaskbarEdge.Bottom,
+            8,
+            availableWidthDip,
+            565);
+        Assert.All(shorter.Items, item => Assert.Equal(44, item.IconSizeDip));
+        Assert.All(taller.Items, item => Assert.Equal(44, item.IconSizeDip));
+        Assert.True(
+            taller.VisualWidthDip + 1e-8 >= shorter.VisualWidthDip,
+            $"Growing height contracted width from " +
+            $"{shorter.VisualWidthDip:0.########} to " +
+            $"{taller.VisualWidthDip:0.########} DIP.");
+        Assert.True(
+            taller.VisualHeightDip + 1e-8 >= shorter.VisualHeightDip,
+            $"Growing height contracted height from " +
+            $"{shorter.VisualHeightDip:0.########} to " +
+            $"{taller.VisualHeightDip:0.########} DIP.");
+    }
+
+    [Fact]
+    public void CalculateForViewport_EightItemBottomHover_FittedRadiiStayWithinNominal44TierCaps()
+    {
+        const double availableWidthDip = 580;
+        const double availableHeightDip = 480;
+        const double innerTierChordDip = 98;
+        var innerTierNominal44RadiusCapDip =
+            innerTierChordDip
+            / (2 * Math.Sin(7.6 * Math.PI / 180));
+        var outerTierNominal44RadiusCapDip =
+            innerTierNominal44RadiusCapDip + 108;
+        var result = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip,
+            availableHeightDip);
+
+        AssertViewportFit(
+            result,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            8,
+            availableWidthDip,
+            availableHeightDip);
+        Assert.All(result.Items, item => Assert.Equal(44, item.IconSizeDip));
+
+        foreach (var item in result.Items)
+        {
+            var nominal44RadiusCapDip = item.Tier == 0
+                ? innerTierNominal44RadiusCapDip
+                : outerTierNominal44RadiusCapDip;
+
+            Assert.InRange(
+                item.RadiusDip,
+                double.Epsilon,
+                nominal44RadiusCapDip + 1e-8);
+        }
+    }
+
+    [Fact]
     public void CalculateForViewport_SixteenItemBottomHover_WidthBoundary_DoesNotContract()
     {
         const double priorWidthDip = 400;
@@ -717,6 +803,8 @@ public sealed class FanLayoutCalculatorTests
             16,
             laterWidthDip,
             availableHeightDip);
+        Assert.All(prior.Items, item => Assert.Equal(44, item.IconSizeDip));
+        Assert.All(later.Items, item => Assert.Equal(44, item.IconSizeDip));
         Assert.True(
             later.Items[0].IconSizeDip + toleranceDip >= prior.Items[0].IconSizeDip,
             $"Growing width from {priorWidthDip:0.###} to " +
@@ -763,6 +851,7 @@ public sealed class FanLayoutCalculatorTests
                 16,
                 availableWidthDip,
                 availableHeightDip);
+            Assert.All(result.Items, item => Assert.Equal(44, item.IconSizeDip));
 
             if (previous is not null)
             {
@@ -814,6 +903,7 @@ public sealed class FanLayoutCalculatorTests
                 16,
                 availableWidthDip,
                 availableHeightDip);
+            Assert.All(result.Items, item => Assert.Equal(44, item.IconSizeDip));
 
             if (previous is not null)
             {
@@ -839,7 +929,7 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Fact]
-    public void CalculateForViewport_SixteenItemBottomHover_AllowsDominatingIconPromotion()
+    public void CalculateForViewport_SixteenItemBottomHover_RetainsMinimumFallbackUntilNominalDominates()
     {
         const double availableHeightDip = 320;
         const double toleranceDip = 1e-8;
@@ -849,7 +939,7 @@ public sealed class FanLayoutCalculatorTests
             LabelDisplayMode.HoverOrFocus,
             availableWidthDip: 380,
             availableHeightDip);
-        var promoted = FanLayoutCalculator.CalculateForViewport(
+        var later = FanLayoutCalculator.CalculateForViewport(
             16,
             TaskbarEdge.Bottom,
             LabelDisplayMode.HoverOrFocus,
@@ -864,17 +954,16 @@ public sealed class FanLayoutCalculatorTests
             380,
             availableHeightDip);
         AssertViewportFit(
-            promoted,
+            later,
             LabelDisplayMode.HoverOrFocus,
             TaskbarEdge.Bottom,
             16,
             390,
             availableHeightDip);
-        Assert.True(
-            promoted.Items[0].IconSizeDip > prior.Items[0].IconSizeDip,
-            "A componentwise-dominating larger icon candidate should be promoted.");
-        Assert.True(promoted.VisualWidthDip + toleranceDip >= prior.VisualWidthDip);
-        Assert.True(promoted.VisualHeightDip + toleranceDip >= prior.VisualHeightDip);
+        Assert.All(prior.Items, item => Assert.Equal(44, item.IconSizeDip));
+        Assert.All(later.Items, item => Assert.Equal(44, item.IconSizeDip));
+        Assert.True(later.VisualWidthDip + toleranceDip >= prior.VisualWidthDip);
+        Assert.True(later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip);
     }
 
     [Fact]
@@ -1065,6 +1154,8 @@ public sealed class FanLayoutCalculatorTests
             $"{laterWidthDip:0.###} for {itemCount} items collapsed height from " +
             $"{prior.VisualHeightDip:0.########} to " +
             $"{later.VisualHeightDip:0.########} DIP.");
+        Assert.All(prior.Items, item => Assert.Equal(44, item.IconSizeDip));
+        Assert.All(later.Items, item => Assert.Equal(44, item.IconSizeDip));
     }
 
     [Fact]
@@ -1343,7 +1434,12 @@ public sealed class FanLayoutCalculatorTests
 
         Assert.Equal(itemCount, result.Items.Count);
         Assert.Equal(nominal.Items.Count, result.Items.Count);
-        Assert.All(result.Items, item => Assert.InRange(item.IconSizeDip, 44, 58));
+        Assert.All(
+            result.Items,
+            item => Assert.True(
+                item.IconSizeDip is 44 or 58,
+                $"Viewport fallback used unsupported icon size " +
+                $"{item.IconSizeDip:0.###} DIP."));
         Assert.InRange(result.VisualWidthDip, 0, availableWidthDip);
         Assert.InRange(result.VisualHeightDip, 0, availableHeightDip);
         AssertPreservesPlanWithinTierCaps(nominal, result);
