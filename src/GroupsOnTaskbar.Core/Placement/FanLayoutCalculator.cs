@@ -232,16 +232,16 @@ public static class FanLayoutCalculator
         double availableWidthDip,
         double availableHeightDip)
     {
-        // Preserve uniform polar tiers when they fit, then prefer the least
-        // normalized viewport slack and greatest uniform expansion.
+        // Prefer the fullest fitting envelope, with geometry kind only breaking
+        // an otherwise equal compact-versus-tight result.
         return candidates
-            .OrderByDescending(candidate => candidate.IsCompact)
-            .ThenBy(candidate =>
+            .OrderBy(candidate =>
                 CalculateNormalizedViewportSlack(
                     candidate.Layout,
                     availableWidthDip,
                     availableHeightDip))
             .ThenByDescending(candidate => candidate.Expansion)
+            .ThenByDescending(candidate => candidate.IsCompact)
             .First()
             .Layout;
     }
@@ -899,12 +899,38 @@ public static class FanLayoutCalculator
             }
         }
 
-        return MinimumAabbSeparatedRadius(
+        radius = MinimumAabbSeparatedRadius(
             radius,
             angles,
             previousItems,
             edge,
             footprint);
+
+        if (previousItems.Count > 0)
+        {
+            var maximumPreviousForwardCoordinate = previousItems.Max(
+                item => GetForwardCoordinate(item, edge));
+            var minimumForwardCoefficient = angles.Min(
+                angle => Math.Cos(DegreesToRadians(Math.Abs(angle))));
+            var orderedForwardCoordinate =
+                maximumPreviousForwardCoordinate + CollisionClearanceDip;
+
+            while (radius * minimumForwardCoefficient
+                   <= orderedForwardCoordinate)
+            {
+                radius = Math.BitIncrement(Math.Max(
+                    radius,
+                    orderedForwardCoordinate / minimumForwardCoefficient));
+                radius = MinimumAabbSeparatedRadius(
+                    radius,
+                    angles,
+                    previousItems,
+                    edge,
+                    footprint);
+            }
+        }
+
+        return radius;
     }
 
     private static double MinimumAabbSeparatedRadius(

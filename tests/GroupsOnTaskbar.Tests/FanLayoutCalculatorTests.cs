@@ -214,6 +214,37 @@ public sealed class FanLayoutCalculatorTests
 
     [Theory]
     [MemberData(nameof(FootprintCases))]
+    public void Calculate_WithEightItems_StrictlyOrdersNominalTiersForward(
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode)
+    {
+        var result = FanLayoutCalculator.Calculate(8, edge, labelMode);
+
+        AssertUniformTierRadii(result);
+        AssertStrictAnnularTierOrdering(result, edge);
+    }
+
+    [Theory]
+    [MemberData(nameof(FootprintCases))]
+    public void CalculateForViewport_WithGenerousSpace_StrictlyOrdersNominalTiersForward(
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode)
+    {
+        var nominal = FanLayoutCalculator.Calculate(8, edge, labelMode);
+        var result = FanLayoutCalculator.CalculateForViewport(
+            8,
+            edge,
+            labelMode,
+            availableWidthDip: 2000,
+            availableHeightDip: 2000);
+
+        Assert.Equal(nominal.Items, result.Items);
+        AssertUniformTierRadii(result);
+        AssertStrictAnnularTierOrdering(result, edge);
+    }
+
+    [Theory]
+    [MemberData(nameof(FootprintCases))]
     public void Calculate_OrientsReservedLabelFootprintWithTheTaskbarEdge(
         TaskbarEdge edge,
         LabelDisplayMode labelMode)
@@ -288,7 +319,7 @@ public sealed class FanLayoutCalculatorTests
 
     [Theory]
     [MemberData(nameof(TaskbarEdges))]
-    public void CalculateForViewport_WithEightItems_UsesUniformTierRadii(
+    public void CalculateForViewport_WithEightItems_UsesFittingTierGeometry(
         TaskbarEdge edge)
     {
         foreach (var labelMode in Enum.GetValues<LabelDisplayMode>())
@@ -301,7 +332,15 @@ public sealed class FanLayoutCalculatorTests
                 availableHeightDip: 900);
 
             AssertViewportFit(result, labelMode, edge, 8, 800, 900);
-            AssertUniformTierRadii(result);
+
+            if (UsesUniformTierRadii(result))
+            {
+                AssertUniformTierRadii(result);
+            }
+            else
+            {
+                AssertTightTierRows(result, labelMode, edge);
+            }
         }
     }
 
@@ -599,6 +638,61 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Fact]
+    public void CalculateForViewport_EightItemBottomHidden_WidthBoundary_DoesNotCollapseHeight()
+    {
+        const double priorWidthDip = 560.687;
+        const double laterWidthDip = 560.688;
+        const double availableHeightDip = 480;
+        const double toleranceDip = 1e-8;
+        var prior = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.Hidden,
+            priorWidthDip,
+            availableHeightDip);
+        var later = FanLayoutCalculator.CalculateForViewport(
+            8,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.Hidden,
+            laterWidthDip,
+            availableHeightDip);
+
+        AssertViewportFit(
+            prior,
+            LabelDisplayMode.Hidden,
+            TaskbarEdge.Bottom,
+            8,
+            priorWidthDip,
+            availableHeightDip);
+        AssertViewportFit(
+            prior,
+            LabelDisplayMode.Hidden,
+            TaskbarEdge.Bottom,
+            8,
+            laterWidthDip,
+            availableHeightDip);
+        AssertViewportFit(
+            later,
+            LabelDisplayMode.Hidden,
+            TaskbarEdge.Bottom,
+            8,
+            laterWidthDip,
+            availableHeightDip);
+        Assert.All(
+            prior.Items,
+            item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
+        Assert.All(
+            later.Items,
+            item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
+        Assert.True(
+            later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
+            $"Growing width from {priorWidthDip:0.###} to " +
+            $"{laterWidthDip:0.###} collapsed height from " +
+            $"{prior.VisualHeightDip:0.########} to " +
+            $"{later.VisualHeightDip:0.########} DIP.");
+    }
+
+    [Fact]
     public void CalculateForViewport_WithGenerousSpace_RetainsNominalGeometry()
     {
         var nominal = FanLayoutCalculator.Calculate(
@@ -838,6 +932,20 @@ public sealed class FanLayoutCalculatorTests
         }
     }
 
+    private static bool UsesUniformTierRadii(FanLayoutResult result)
+    {
+        const double tolerance = 1e-8;
+
+        return result.Items
+            .GroupBy(item => item.Tier)
+            .All(tier =>
+            {
+                var radius = tier.First().RadiusDip;
+                return tier.All(
+                    item => Math.Abs(item.RadiusDip - radius) <= tolerance);
+            });
+    }
+
     private static void AssertAnnularTierOrdering(
         FanLayoutResult result,
         TaskbarEdge edge)
@@ -861,6 +969,35 @@ public sealed class FanLayoutCalculatorTests
             Assert.True(
                 forwardGap >= collisionClearanceDip,
                 $"Tier {tierIndex} forward gap {forwardGap:R} is below " +
+                $"{collisionClearanceDip:R} DIP.");
+        }
+    }
+
+    private static void AssertStrictAnnularTierOrdering(
+        FanLayoutResult result,
+        TaskbarEdge edge)
+    {
+        const double collisionClearanceDip = 1e-7;
+        var tiers = result.Items
+            .OrderBy(item => item.Index)
+            .GroupBy(item => item.Tier)
+            .Select(tier => tier.ToArray())
+            .ToArray();
+
+        for (var tierIndex = 1; tierIndex < tiers.Length; tierIndex++)
+        {
+            var previousMaximumForward = result.Items
+                .Where(item => item.Tier < tierIndex)
+                .Max(item => GetForwardCoordinate(item, edge));
+            var currentMinimumForward = tiers[tierIndex]
+                .Min(item => GetForwardCoordinate(item, edge));
+
+            Assert.True(
+                currentMinimumForward >
+                    previousMaximumForward + collisionClearanceDip,
+                $"Tier {tierIndex} minimum forward " +
+                $"{currentMinimumForward:R} is not strictly beyond " +
+                $"previous maximum {previousMaximumForward:R} plus " +
                 $"{collisionClearanceDip:R} DIP.");
         }
     }
