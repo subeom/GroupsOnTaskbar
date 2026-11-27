@@ -39,6 +39,40 @@ public sealed class ActivationStateMachineTests
         Assert.False(staleHide.AnimateClose);
     }
 
+    [Fact]
+    public void Repeated_show_preserves_opening_epoch_for_completion()
+    {
+        var machine = new ActivationStateMachine(ActivationState.Opening, epoch: 10);
+
+        var repeatedShow = machine.Apply(ActivationCommand.Show, epoch: 11);
+        var completion = machine.Apply(ActivationCommand.OpeningCompleted, epoch: 10);
+
+        Assert.Equal(ActivationState.Opening, repeatedShow.State);
+        Assert.Equal(10, repeatedShow.Epoch);
+        Assert.Equal(ActivationState.Opening, completion.Previous);
+        Assert.Equal(ActivationState.Visible, completion.State);
+        Assert.Equal(10, completion.Epoch);
+        Assert.Equal(ActivationState.Visible, machine.State);
+        Assert.Equal(10, machine.Epoch);
+    }
+
+    [Fact]
+    public void Repeated_hide_preserves_closing_epoch_for_completion()
+    {
+        var machine = new ActivationStateMachine(ActivationState.Closing, epoch: 10);
+
+        var repeatedHide = machine.Apply(ActivationCommand.Hide, epoch: 11);
+        var completion = machine.Apply(ActivationCommand.ClosingCompleted, epoch: 10);
+
+        Assert.Equal(ActivationState.Closing, repeatedHide.State);
+        Assert.Equal(10, repeatedHide.Epoch);
+        Assert.Equal(ActivationState.Closing, completion.Previous);
+        Assert.Equal(ActivationState.Hidden, completion.State);
+        Assert.Equal(10, completion.Epoch);
+        Assert.Equal(ActivationState.Hidden, machine.State);
+        Assert.Equal(10, machine.Epoch);
+    }
+
     public static TheoryData<
         ActivationState,
         ActivationCommand,
@@ -87,15 +121,16 @@ public sealed class ActivationStateMachineTests
         var machine = new ActivationStateMachine(current, epoch: 4);
 
         var transition = machine.Apply(command, epoch: 5);
+        var expectedEpoch = current == expected ? 4 : 5;
 
         Assert.True(Enum.IsDefined(transition.State));
         Assert.Equal(current, transition.Previous);
         Assert.Equal(expected, transition.State);
-        Assert.Equal(5, transition.Epoch);
+        Assert.Equal(expectedEpoch, transition.Epoch);
         Assert.Equal(animateOpen, transition.AnimateOpen);
         Assert.Equal(animateClose, transition.AnimateClose);
         Assert.Equal(expected, machine.State);
-        Assert.Equal(5, machine.Epoch);
+        Assert.Equal(expectedEpoch, machine.Epoch);
 
         if (command == ActivationCommand.OpeningCompleted
             && current != ActivationState.Opening)

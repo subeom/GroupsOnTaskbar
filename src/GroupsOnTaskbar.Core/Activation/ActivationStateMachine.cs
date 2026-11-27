@@ -30,8 +30,7 @@ public sealed class ActivationStateMachine(
         }
 
         var previous = State;
-        Epoch = epoch;
-        State = command switch
+        var next = command switch
         {
             ActivationCommand.Show when State is ActivationState.Hidden
                 or ActivationState.Closing => ActivationState.Opening,
@@ -49,6 +48,11 @@ public sealed class ActivationStateMachine(
             ActivationCommand.Quit => ActivationState.Hidden,
             _ => State
         };
+        if (next != previous)
+        {
+            Epoch = epoch;
+            State = next;
+        }
 
         return new(
             previous,
