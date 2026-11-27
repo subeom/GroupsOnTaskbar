@@ -310,6 +310,63 @@ public sealed class ConfigurationValidatorTests
     }
 
     [Theory]
+    [InlineData(WindowsTargetKind.Executable, @"C:\Apps\App.exe", @"relative\App.exe")]
+    [InlineData(WindowsTargetKind.ShellLink, @"C:\Links\App.lnk", @"C:\Apps\Bad|Name.exe")]
+    public void Validate_WhenWindowsResolvedPathIsNotAbsolute_ReturnsResolvedPathIssue(
+        WindowsTargetKind kind,
+        string targetPath,
+        string resolvedPath)
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "App") with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                new WindowsTargetBinding(kind, targetPath, resolvedPath, null),
+                null)
+        };
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut)));
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field
+                == "groups[0].shortcuts[0].platformBindings.windows.lastVerifiedResolvedPath");
+    }
+
+    [Theory]
+    [InlineData(
+        WindowsTargetKind.Executable,
+        @"C:\Alias\App.exe",
+        @"C:\Physical\App.exe")]
+    [InlineData(
+        WindowsTargetKind.ShellLink,
+        @"C:\Links\App.lnk",
+        @"C:\Physical\App.exe")]
+    public void Validate_WhenWindowsResolvedPathIsAbsoluteAndDistinct_ReturnsNoResolvedPathIssue(
+        WindowsTargetKind kind,
+        string targetPath,
+        string resolvedPath)
+    {
+        var shortcut = TestConfiguration.WindowsShortcut(Guid.NewGuid(), "App") with
+        {
+            PlatformBindings = new TargetPlatformBindings(
+                new WindowsTargetBinding(kind, targetPath, resolvedPath, null),
+                null)
+        };
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(
+                TestConfiguration.Group(Guid.NewGuid(), "Group", 0, shortcut)));
+
+        Assert.DoesNotContain(
+            issues,
+            issue => issue.Field
+                == "groups[0].shortcuts[0].platformBindings.windows.lastVerifiedResolvedPath");
+        Assert.Empty(issues);
+    }
+
+    [Theory]
     [InlineData(WindowsTargetKind.Executable, @"C:\Apps\App.EXE")]
     [InlineData(WindowsTargetKind.ShellLink, @"C:\Apps\App.LNK")]
     [InlineData(WindowsTargetKind.PackagedApplication, @"C:\Apps\Packaged.EXE")]
@@ -509,5 +566,70 @@ public sealed class ConfigurationValidatorTests
                 .Append("custom.feature")
                 .OrderBy(featureId => featureId, StringComparer.Ordinal),
             normalized.FeatureContractVersions.Select(version => version.FeatureId));
+    }
+
+    [Theory]
+    [InlineData(
+        WindowsTargetKind.Executable,
+        @"C:\Alias\App.exe",
+        @"C:/Physical/Folder/../App.exe",
+        @"C:\Physical\App.exe")]
+    [InlineData(
+        WindowsTargetKind.ShellLink,
+        @"C:\Links\App.lnk",
+        @"C:\Physical\.\App.exe",
+        @"C:\Physical\App.exe")]
+    public void Normalize_WhenResolvedPathHasEquivalentSpelling_CanonicalizesPhysicalPath(
+        WindowsTargetKind kind,
+        string targetPath,
+        string resolvedPath,
+        string expectedResolvedPath)
+    {
+        var binding = new WindowsTargetBinding(kind, targetPath, resolvedPath, null);
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(
+                Guid.NewGuid(),
+                "Group",
+                0,
+                new AppShortcut(
+                    Guid.NewGuid(),
+                    "App",
+                    0,
+                    new TargetPlatformBindings(binding, null))));
+
+        var normalized = ConfigurationValidator.Normalize(configuration);
+
+        var normalizedBinding = Assert.Single(
+            Assert.Single(normalized.Groups).Shortcuts).PlatformBindings.Windows;
+        Assert.NotNull(normalizedBinding);
+        Assert.Equal(targetPath, normalizedBinding.Path);
+        Assert.Equal(expectedResolvedPath, normalizedBinding.LastVerifiedResolvedPath);
+    }
+
+    [Fact]
+    public void Normalize_WhenResolvedPathIsInvalid_ClearsUnverifiedPath()
+    {
+        var binding = new WindowsTargetBinding(
+            WindowsTargetKind.Executable,
+            @"C:\Apps\App.exe",
+            @"relative\App.exe",
+            null);
+        var configuration = TestConfiguration.V2(
+            TestConfiguration.Group(
+                Guid.NewGuid(),
+                "Group",
+                0,
+                new AppShortcut(
+                    Guid.NewGuid(),
+                    "App",
+                    0,
+                    new TargetPlatformBindings(binding, null))));
+
+        var normalized = ConfigurationValidator.Normalize(configuration);
+
+        Assert.Null(
+            Assert.Single(Assert.Single(normalized.Groups).Shortcuts)
+                .PlatformBindings.Windows!
+                .LastVerifiedResolvedPath);
     }
 }

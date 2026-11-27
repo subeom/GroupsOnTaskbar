@@ -128,8 +128,7 @@ public sealed class ConfigurationEditor
             shortcutIndex,
             displayName,
             binding,
-            nameof(targetPath),
-            preserveCompleteBinding: ReferenceEquals(binding, existingBinding));
+            nameof(targetPath));
     }
 
     public void UpdateShortcut(
@@ -153,8 +152,7 @@ public sealed class ConfigurationEditor
         int shortcutIndex,
         string displayName,
         WindowsTargetBinding binding,
-        string bindingParameterName,
-        bool preserveCompleteBinding = false)
+        string bindingParameterName)
     {
         var trimmedName = ValidateAndTrimName(
             displayName,
@@ -168,10 +166,6 @@ public sealed class ConfigurationEditor
                 .Where(existing => existing.Id != shortcut.Id)
                 .Select(existing => existing.PlatformBindings.Windows!.Path),
             bindingParameterName);
-        if (preserveCompleteBinding)
-        {
-            normalizedBinding = shortcut.PlatformBindings.Windows!;
-        }
 
         var updatedGroups = CloneGroups(_groups);
         var updatedShortcuts = NormalizeShortcuts(updatedGroups[groupIndex].Shortcuts);
@@ -263,10 +257,15 @@ public sealed class ConfigurationEditor
                 parameterName);
         }
 
-        var normalizedResolvedPath = binding.LastVerifiedResolvedPath;
-        if (WindowsTargetPathPolicy.AreEqual(binding.LastVerifiedResolvedPath, binding.Path))
+        string? normalizedResolvedPath = null;
+        if (binding.LastVerifiedResolvedPath is not null
+            && !WindowsTargetPathPolicy.TryNormalize(
+                binding.LastVerifiedResolvedPath,
+                out normalizedResolvedPath))
         {
-            normalizedResolvedPath = normalizedTargetPath;
+            throw new ArgumentException(
+                "The verified resolved target must use an absolute Windows path.",
+                parameterName);
         }
 
         return binding with
@@ -321,7 +320,16 @@ public sealed class ConfigurationEditor
 
         for (var shortcutIndex = 0; shortcutIndex < shortcuts.Count; shortcutIndex++)
         {
-            normalizedShortcuts[shortcutIndex] = shortcuts[shortcutIndex] with { SortOrder = shortcutIndex };
+            var shortcut = shortcuts[shortcutIndex];
+            normalizedShortcuts[shortcutIndex] = shortcut with
+            {
+                SortOrder = shortcutIndex,
+                PlatformBindings = shortcut.PlatformBindings with
+                {
+                    Windows = WindowsTargetBindingTransitions.NormalizeVerifiedResolvedPath(
+                        shortcut.PlatformBindings.Windows!)
+                }
+            };
         }
 
         return normalizedShortcuts;

@@ -96,6 +96,23 @@ public sealed class ConfigurationEditorTests
         AssertValid(editor);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void AddShortcut_WhenTargetPathIsNullOrWhitespace_ThrowsArgumentException(
+        string? targetPath)
+    {
+        var groupId = Guid.NewGuid();
+        var editor = CreateEditor(CreateGroup(groupId, "Utilities", 0));
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => editor.AddShortcut(groupId, "Tool", targetPath!));
+
+        Assert.Equal("targetPath", exception.ParamName);
+        Assert.Contains("target path", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Assert.Single(editor.Snapshot.Groups).Shortcuts);
+    }
+
     [Fact]
     public void AddShortcut_WithWindowsBinding_PreservesBindingMetadata()
     {
@@ -129,6 +146,50 @@ public sealed class ConfigurationEditorTests
         Assert.False(snapshot.ShowAttentionBadge);
         Assert.Equal([featureVersion], snapshot.FeatureContractVersions);
         AssertValid(editor);
+    }
+
+    [Fact]
+    public void AddShortcut_WithWindowsBinding_NormalizesDistinctResolvedPath()
+    {
+        var groupId = Guid.NewGuid();
+        var editor = CreateEditor(CreateGroup(groupId, "Applications", 0));
+        var binding = new WindowsTargetBinding(
+            WindowsTargetKind.ShellLink,
+            @"C:\Links\Folder\..\Editor.lnk",
+            @"C:/Physical/Folder/../Editor.exe",
+            null);
+
+        editor.AddShortcut(groupId, "Editor", binding);
+
+        var normalizedBinding = Assert.Single(Assert.Single(editor.Snapshot.Groups).Shortcuts)
+            .PlatformBindings.Windows;
+        Assert.NotNull(normalizedBinding);
+        Assert.Equal(@"C:\Links\Editor.lnk", normalizedBinding.Path);
+        Assert.Equal(@"C:\Physical\Editor.exe", normalizedBinding.LastVerifiedResolvedPath);
+        AssertValid(editor);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void UpdateShortcut_WhenTargetPathIsNullOrWhitespace_ThrowsArgumentException(
+        string? targetPath)
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var editor = CreateEditor(
+            CreateGroup(
+                groupId,
+                "Utilities",
+                0,
+                CreateShortcut(shortcutId, "Tool", @"C:\Apps\Tool.exe", 0)));
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => editor.UpdateShortcut(groupId, shortcutId, "Tool", targetPath!));
+
+        Assert.Equal("targetPath", exception.ParamName);
+        Assert.Contains("target path", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(@"C:\Apps\Tool.exe", editor.Snapshot.Groups[0].Shortcuts[0].TargetPath);
     }
 
     [Fact]
@@ -290,6 +351,44 @@ public sealed class ConfigurationEditorTests
         Assert.Equal(resolvedPath, updatedBinding.LastVerifiedResolvedPath);
         Assert.Equal("Contoso.App!App", updatedBinding.AppUserModelId);
         Assert.Equal("Contoso.App_123", updatedBinding.PackageFamilyName);
+        AssertValid(editor);
+    }
+
+    [Fact]
+    public void UpdateShortcut_WhenEquivalentAliasPathIsUnchanged_NormalizesResolvedPath()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var binding = new WindowsTargetBinding(
+            WindowsTargetKind.Executable,
+            @"C:\Alias\App.exe",
+            @"C:/Physical/Folder/../App.exe",
+            "Contoso.App!App",
+            "Contoso.App_123");
+        var editor = CreateEditor(
+            CreateGroup(
+                groupId,
+                "Applications",
+                0,
+                new AppShortcut(
+                    shortcutId,
+                    "Alias app",
+                    0,
+                    new TargetPlatformBindings(binding, null))));
+
+        editor.UpdateShortcut(
+            groupId,
+            shortcutId,
+            "Renamed alias app",
+            @"c:/alias/./app.exe");
+
+        var normalizedBinding = Assert.Single(Assert.Single(editor.Snapshot.Groups).Shortcuts)
+            .PlatformBindings.Windows;
+        Assert.NotNull(normalizedBinding);
+        Assert.Equal(binding.Path, normalizedBinding.Path);
+        Assert.Equal(@"C:\Physical\App.exe", normalizedBinding.LastVerifiedResolvedPath);
+        Assert.Equal(binding.AppUserModelId, normalizedBinding.AppUserModelId);
+        Assert.Equal(binding.PackageFamilyName, normalizedBinding.PackageFamilyName);
         AssertValid(editor);
     }
 

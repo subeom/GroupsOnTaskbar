@@ -116,6 +116,53 @@ public sealed class SettingsSessionTests
         Assert.Single(session.Snapshot.Groups[0].Shortcuts);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void AddShortcut_WhenTargetPathIsNullOrWhitespace_CapturesArgumentError(
+        string? targetPath)
+    {
+        var groupId = Guid.NewGuid();
+        var session = CreateSession(
+            new LauncherConfiguration(
+                LauncherConfiguration.CurrentSchemaVersion,
+                [new AppGroup(groupId, "Utilities", 0, [])]));
+
+        var addedShortcutId = session.AddShortcut(groupId, "Tool", targetPath!);
+
+        Assert.Null(addedShortcutId);
+        Assert.Contains("target path", session.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Assert.Single(session.Snapshot.Groups).Shortcuts);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void UpdateShortcut_WhenTargetPathIsNullOrWhitespace_CapturesArgumentError(
+        string? targetPath)
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var session = CreateSession(
+            new LauncherConfiguration(
+                LauncherConfiguration.CurrentSchemaVersion,
+                [
+                    new AppGroup(
+                        groupId,
+                        "Utilities",
+                        0,
+                        [new AppShortcut(shortcutId, "Tool", @"C:\Apps\Tool.exe", 0)])
+                ]));
+
+        var updated = session.UpdateShortcut(groupId, shortcutId, "Tool", targetPath!);
+
+        Assert.False(updated);
+        Assert.Contains("target path", session.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(
+            @"C:\Apps\Tool.exe",
+            Assert.Single(Assert.Single(session.Snapshot.Groups).Shortcuts).TargetPath);
+    }
+
     [Fact]
     public void Cancel_DiscardsPendingEditsWithoutSaving()
     {

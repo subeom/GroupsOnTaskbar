@@ -133,7 +133,12 @@ public static class ConfigurationValidator
                     .Select((shortcut, shortcutIndex) => shortcut with
                     {
                         DisplayName = shortcut.DisplayName.Trim(),
-                        SortOrder = shortcutIndex
+                        SortOrder = shortcutIndex,
+                        PlatformBindings = shortcut.PlatformBindings with
+                        {
+                            Windows = WindowsTargetBindingTransitions.NormalizeVerifiedResolvedPath(
+                                shortcut.PlatformBindings.Windows!)
+                        }
                     })
                     .ToArray()
             })
@@ -238,6 +243,16 @@ public static class ConfigurationValidator
             issues.Add(new ValidationIssue(
                 $"{windowsField}.path",
                 "The target path extension must match the Windows target kind."));
+        }
+
+        if (binding.LastVerifiedResolvedPath is not null
+            && !WindowsTargetPathPolicy.TryNormalize(
+                binding.LastVerifiedResolvedPath,
+                out _))
+        {
+            issues.Add(new ValidationIssue(
+                $"{windowsField}.lastVerifiedResolvedPath",
+                "The verified resolved target must use an absolute Windows path."));
         }
 
         if (binding.Kind == WindowsTargetKind.PackagedApplication)
