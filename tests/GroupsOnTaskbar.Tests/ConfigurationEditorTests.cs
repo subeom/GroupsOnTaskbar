@@ -54,6 +54,19 @@ public sealed class ConfigurationEditorTests
     }
 
     [Fact]
+    public void AddGroup_UsesTheFullGeneratedIdInTheEntryFileName()
+    {
+        var editor = CreateEditor();
+
+        var groupId = editor.AddGroup("Utilities");
+
+        Assert.Equal(
+            $"Taskbar Group-{groupId:N}.lnk",
+            Assert.Single(editor.Snapshot.Groups).EntryFileName);
+        AssertValid(editor);
+    }
+
+    [Fact]
     public void AddShortcut_AssignsSequentialSortOrder_AndRejectsDuplicatePathIgnoringCase()
     {
         var groupId = Guid.NewGuid();

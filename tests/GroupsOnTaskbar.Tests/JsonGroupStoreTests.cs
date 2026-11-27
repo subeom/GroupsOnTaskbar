@@ -71,7 +71,10 @@ public sealed class JsonGroupStoreTests
                     "Utilities",
                     0,
                     [
-                        new AppShortcut(Guid.NewGuid(), "Broken", "relative.exe", 0)
+                        TestConfiguration.WindowsShortcut(
+                            Guid.NewGuid(),
+                            "Broken",
+                            "relative.exe")
                     ])
             ]);
 

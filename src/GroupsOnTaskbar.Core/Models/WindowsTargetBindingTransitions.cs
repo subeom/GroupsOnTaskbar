@@ -6,18 +6,14 @@ internal static class WindowsTargetBindingTransitions
 {
     internal static WindowsTargetBinding Create(string targetPath)
     {
-        if (string.IsNullOrWhiteSpace(targetPath))
-        {
-            throw new ArgumentException("The target path is required.", nameof(targetPath));
-        }
-
-        var kind = targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+        var normalizedTargetPath = NormalizeTargetPath(targetPath);
+        var kind = normalizedTargetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
             ? WindowsTargetKind.ShellLink
             : WindowsTargetKind.Executable;
         return new WindowsTargetBinding(
             kind,
-            targetPath,
-            kind == WindowsTargetKind.Executable ? targetPath : null,
+            normalizedTargetPath,
+            kind == WindowsTargetKind.Executable ? normalizedTargetPath : null,
             null);
     }
 
@@ -25,9 +21,20 @@ internal static class WindowsTargetBindingTransitions
         WindowsTargetBinding existing,
         string targetPath)
     {
-        return WindowsTargetPathPolicy.AreEqual(existing.Path, targetPath)
+        var normalizedTargetPath = NormalizeTargetPath(targetPath);
+        return WindowsTargetPathPolicy.AreEqual(existing.Path, normalizedTargetPath)
             ? existing
-            : Create(targetPath);
+            : Create(normalizedTargetPath);
+    }
+
+    private static string NormalizeTargetPath(string targetPath)
+    {
+        if (!WindowsTargetPathPolicy.TryNormalize(targetPath, out var normalizedTargetPath))
+        {
+            throw new ArgumentException("The target path is required.", nameof(targetPath));
+        }
+
+        return normalizedTargetPath;
     }
 
     internal static WindowsTargetBinding NormalizeVerifiedResolvedPath(

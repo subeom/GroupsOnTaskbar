@@ -8,6 +8,34 @@ public static class ConfigurationValidator
 {
     public const int MaximumGroupNameLength = 60;
     public const int MaximumShortcutNameLength = 100;
+    private static readonly char[] InvalidEntryFileNameCharacters =
+        ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    private static readonly string[] ReservedWindowsDeviceStems =
+    [
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CLOCK$",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9"
+    ];
 
     public static IReadOnlyList<ValidationIssue> Validate(LauncherConfiguration configuration)
     {
@@ -35,6 +63,7 @@ public static class ConfigurationValidator
         {
             var groupIds = new HashSet<Guid>();
             var targetIds = new HashSet<Guid>();
+            var entryFileNames = new HashSet<string?>(StringComparer.OrdinalIgnoreCase);
 
             for (var groupIndex = 0; groupIndex < configuration.Groups.Length; groupIndex++)
             {
@@ -62,7 +91,11 @@ public static class ConfigurationValidator
                         "Group sort orders must be dense starting at zero."));
                 }
 
-                ValidateEntryFileName(issues, $"{groupField}.entryFileName", group.EntryFileName);
+                ValidateEntryFileName(
+                    issues,
+                    $"{groupField}.entryFileName",
+                    group.EntryFileName,
+                    entryFileNames);
 
                 if (group.Shortcuts is null)
                 {
@@ -181,19 +214,43 @@ public static class ConfigurationValidator
     private static void ValidateEntryFileName(
         ICollection<ValidationIssue> issues,
         string field,
-        string entryFileName)
+        string? entryFileName,
+        ISet<string?> knownEntryFileNames)
     {
         if (string.IsNullOrWhiteSpace(entryFileName)
             || entryFileName == "."
             || entryFileName == ".."
-            || entryFileName.IndexOf('/') >= 0
-            || entryFileName.IndexOf('\\') >= 0
-            || !entryFileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            || !entryFileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            || entryFileName[^1] is '.' or ' '
+            || entryFileName.IndexOfAny(InvalidEntryFileNameCharacters) >= 0
+            || entryFileName.Any(char.IsControl)
+            || HasReservedWindowsDeviceStem(entryFileName))
         {
             issues.Add(new ValidationIssue(
                 field,
-                "The entry filename must be a .lnk filename without path separators."));
+                "The entry filename must be a valid Windows .lnk filename component."));
         }
+
+        if (!knownEntryFileNames.Add(entryFileName))
+        {
+            issues.Add(new ValidationIssue(
+                field,
+                "The entry filename is duplicated."));
+        }
+    }
+
+    private static bool HasReservedWindowsDeviceStem(string entryFileName)
+    {
+        var extensionIndex = entryFileName.Length - ".lnk".Length;
+        var stem = entryFileName[..extensionIndex];
+        var firstDotIndex = stem.IndexOf('.');
+        if (firstDotIndex >= 0)
+        {
+            stem = stem[..firstDotIndex];
+        }
+
+        stem = stem.TrimEnd(' ', '.');
+        return ReservedWindowsDeviceStems.Contains(stem, StringComparer.OrdinalIgnoreCase);
     }
 
     private static void ValidatePlatformBindings(

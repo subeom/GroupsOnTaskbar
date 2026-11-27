@@ -73,7 +73,7 @@ public sealed record AppGroup(
             Id,
             Name,
             SortOrder,
-            $"Taskbar Group-{Id.ToString("N")[..8]}.lnk",
+            $"Taskbar Group-{Id.ToString("N")}.lnk",
             Shortcuts,
             GroupIconAppearance.Default)
     {

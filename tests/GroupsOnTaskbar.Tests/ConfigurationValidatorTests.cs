@@ -52,7 +52,10 @@ public sealed class ConfigurationValidatorTests
                     "   ",
                     0,
                     [
-                        new AppShortcut(Guid.NewGuid(), "Paint", "relative.cmd", 0)
+                        TestConfiguration.WindowsShortcut(
+                            Guid.NewGuid(),
+                            "Paint",
+                            "relative.cmd")
                     ])
             ]);
 
@@ -443,6 +446,27 @@ public sealed class ConfigurationValidatorTests
     [InlineData(".")]
     [InlineData("..")]
     [InlineData("Group.exe")]
+    [InlineData("C:escape.lnk")]
+    [InlineData("Group.lnk:stream.lnk")]
+    [InlineData("bad<.lnk")]
+    [InlineData("bad>.lnk")]
+    [InlineData("bad\".lnk")]
+    [InlineData("bad|.lnk")]
+    [InlineData("bad?.lnk")]
+    [InlineData("bad*.lnk")]
+    [InlineData("bad\0.lnk")]
+    [InlineData("bad\u001F.lnk")]
+    [InlineData("CON.lnk")]
+    [InlineData("prn.lnk")]
+    [InlineData("AUX.lnk")]
+    [InlineData("NUL.lnk")]
+    [InlineData("CLOCK$.lnk")]
+    [InlineData("COM1.lnk")]
+    [InlineData("COM9.lnk")]
+    [InlineData("LPT1.lnk")]
+    [InlineData("LPT9.lnk")]
+    [InlineData("foo.lnk.")]
+    [InlineData("foo.lnk ")]
     public void Validate_WhenEntryFileNameIsInvalid_ReturnsEntryFileNameIssue(string entryFileName)
     {
         var group = new AppGroup(
@@ -456,6 +480,50 @@ public sealed class ConfigurationValidatorTests
         var issues = ConfigurationValidator.Validate(TestConfiguration.V2(group));
 
         Assert.Contains(issues, issue => issue.Field == "groups[0].entryFileName");
+    }
+
+    [Theory]
+    [InlineData("bad .lnk")]
+    [InlineData("Work.LNK")]
+    public void Validate_WhenEntryFileNameIsValid_ReturnsNoEntryFileNameIssue(string entryFileName)
+    {
+        var group = new AppGroup(
+            Guid.NewGuid(),
+            "Group",
+            0,
+            entryFileName,
+            [],
+            GroupIconAppearance.Default);
+
+        var issues = ConfigurationValidator.Validate(TestConfiguration.V2(group));
+
+        Assert.DoesNotContain(
+            issues,
+            issue => issue.Field == "groups[0].entryFileName");
+    }
+
+    [Fact]
+    public void Validate_WhenEntryFileNameDiffersOnlyByCase_ReportsDuplicateGroupField()
+    {
+        var first = new AppGroup(
+            Guid.NewGuid(),
+            "First",
+            0,
+            "Work.lnk",
+            [],
+            GroupIconAppearance.Default);
+        var duplicate = new AppGroup(
+            Guid.NewGuid(),
+            "Second",
+            1,
+            "work.LNK",
+            [],
+            GroupIconAppearance.Default);
+
+        var issues = ConfigurationValidator.Validate(TestConfiguration.V2(first, duplicate));
+
+        var issue = Assert.Single(issues);
+        Assert.Equal("groups[1].entryFileName", issue.Field);
     }
 
     [Fact]
