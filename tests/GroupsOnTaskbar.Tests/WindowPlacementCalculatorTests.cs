@@ -1,9 +1,33 @@
+using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Placement;
 
 namespace GroupsOnTaskbar.Tests;
 
 public sealed class WindowPlacementCalculatorTests
 {
+    public static TheoryData<int, int, double, TaskbarEdge> RealViewportCases
+    {
+        get
+        {
+            var data = new TheoryData<int, int, double, TaskbarEdge>();
+
+            foreach (var edge in Enum.GetValues<TaskbarEdge>())
+            {
+                data.Add(1920, 1080, 1, edge);
+                data.Add(2560, 1440, 1, edge);
+                data.Add(2560, 1440, 1.5, edge);
+            }
+
+            data.Add(1920, 1080, 1.5, TaskbarEdge.Bottom);
+            data.Add(1920, 1080, 1.5, TaskbarEdge.Top);
+            data.Add(1920, 1080, 2, TaskbarEdge.Bottom);
+            data.Add(1920, 1080, 2, TaskbarEdge.Top);
+            data.Add(2560, 1440, 2, TaskbarEdge.Bottom);
+            data.Add(2560, 1440, 2, TaskbarEdge.Top);
+            return data;
+        }
+    }
+
     public static TheoryData<TaskbarEdge, ScreenRect> NegativeMonitorEdgePlacements => new()
     {
         {
@@ -285,6 +309,81 @@ public sealed class WindowPlacementCalculatorTests
 
         Assert.Equal(221, result.Width);
         Assert.Equal(111, result.Height);
+    }
+
+    [Theory]
+    [MemberData(nameof(RealViewportCases))]
+    public void CalculateEnvelope_WithViewportFittedFan_FitsRepresentativePhysicalDisplays(
+        int monitorWidth,
+        int monitorHeight,
+        double scale,
+        TaskbarEdge edge)
+    {
+        var monitor = new ScreenRect(0, 0, monitorWidth, monitorHeight);
+        var itemCounts = new[] { 1, 2, 7, 8, 16, 24, 32 };
+
+        foreach (var itemCount in itemCounts)
+        {
+            foreach (var labelMode in Enum.GetValues<LabelDisplayMode>())
+            {
+                var fan = FanLayoutCalculator.CalculateForViewport(
+                    itemCount,
+                    edge,
+                    labelMode,
+                    monitorWidth / scale,
+                    monitorHeight / scale);
+                var placement = WindowPlacementCalculator.CalculateEnvelope(
+                    monitor,
+                    monitor,
+                    cursorX: monitorWidth / 2,
+                    cursorY: monitorHeight / 2,
+                    fan.VisualWidthDip,
+                    fan.VisualHeightDip,
+                    scale,
+                    edge);
+
+                AssertInside(monitor, placement);
+                Assert.Equal(
+                    (int)Math.Ceiling(fan.VisualWidthDip * scale),
+                    placement.Width);
+                Assert.Equal(
+                    (int)Math.Ceiling(fan.VisualHeightDip * scale),
+                    placement.Height);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(LabelDisplayMode.Hidden)]
+    [InlineData(LabelDisplayMode.HoverOrFocus)]
+    [InlineData(LabelDisplayMode.Always)]
+    public void CalculateEnvelope_WithFittedFan_FitsBottomWorkAreaReducedTo1032PhysicalPixels(
+        LabelDisplayMode labelMode)
+    {
+        const double scale = 2;
+        var monitor = new ScreenRect(0, 0, 1920, 1080);
+        var workArea = new ScreenRect(0, 0, 1920, 1032);
+
+        foreach (var itemCount in new[] { 24, 32 })
+        {
+            var fan = FanLayoutCalculator.CalculateForViewport(
+                itemCount,
+                TaskbarEdge.Bottom,
+                labelMode,
+                workArea.Width / scale,
+                workArea.Height / scale);
+            var placement = WindowPlacementCalculator.CalculateEnvelope(
+                monitor,
+                workArea,
+                cursorX: 960,
+                cursorY: 1070,
+                fan.VisualWidthDip,
+                fan.VisualHeightDip,
+                scale,
+                TaskbarEdge.Bottom);
+
+            AssertInside(workArea, placement);
+        }
     }
 
     [Theory]

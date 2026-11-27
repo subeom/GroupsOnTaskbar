@@ -14,9 +14,12 @@ public static class FanLayoutCalculator
     private const double OuterTierMaximumAngleDegrees = 44;
     private const double VisualEnvelopePaddingDip = 8;
 
-    private const double HoverOrFocusLabelChordAdjustmentDip = 16;
-    private const double AlwaysLabelChordAdjustmentDip = 32;
-    private const double HiddenLabelChordAdjustmentDip = 0;
+    private const double HoverOrFocusLabelHeightAdjustmentDip = 16;
+    private const double AlwaysLabelHeightAdjustmentDip = 32;
+    private const double HiddenLabelHeightAdjustmentDip = 0;
+    private const int ViewportScaleSearchIterations = 48;
+    private const double AxisCoefficientEpsilon = 1e-12;
+    private const double CollisionClearanceDip = 1e-7;
 
     private const double EmptyNoticeCardWidthDip = 240;
     private const double EmptyNoticeCardHeightDip = 96;
@@ -36,10 +39,156 @@ public static class FanLayoutCalculator
             return CreateNoticeCardResult(edge);
         }
 
-        var labelChordAdjustment = GetLabelChordAdjustmentDip(labelMode);
-        var minimumChord = MinimumItemChordDip + labelChordAdjustment;
-        var iconSize = Math.Max(MinimumIconSizeDip, DefaultIconSizeDip);
-        var reservedHalfExtent = (iconSize / 2) + (labelChordAdjustment / 2);
+        var labelChordAdjustment = GetLabelHeightAdjustmentDip(labelMode);
+        return CalculateItems(
+            itemCount,
+            edge,
+            labelMode,
+            DefaultIconSizeDip,
+            BaseRadiusDip,
+            OuterTierStepDip,
+            MinimumItemChordDip + labelChordAdjustment);
+    }
+
+    public static FanLayoutResult CalculateForViewport(
+        int itemCount,
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode,
+        double availableWidthDip,
+        double availableHeightDip)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(itemCount);
+        ValidateEdge(edge);
+        ValidateLabelMode(labelMode);
+        ValidatePositiveFinite(availableWidthDip, nameof(availableWidthDip));
+        ValidatePositiveFinite(availableHeightDip, nameof(availableHeightDip));
+
+        var nominal = itemCount == 0
+            ? CreateNoticeCardResult(edge)
+            : Calculate(itemCount, edge, labelMode);
+
+        if (FitsViewport(nominal, availableWidthDip, availableHeightDip))
+        {
+            return nominal;
+        }
+
+        if (itemCount == 0)
+        {
+            throw CreateViewportFitException(
+                itemCount,
+                edge,
+                labelMode,
+                availableWidthDip,
+                availableHeightDip,
+                nominal);
+        }
+
+        FanLayoutResult? minimumLayout = null;
+
+        for (var iconSize = DefaultIconSizeDip;
+             iconSize >= MinimumIconSizeDip;
+             iconSize--)
+        {
+            var footprint = GetPlacementFootprint(iconSize, labelMode);
+            var compactLayout = CalculateItems(
+                itemCount,
+                edge,
+                labelMode,
+                iconSize,
+                baseRadiusDip: 0,
+                tierStepDip: 0,
+                minimumChordDip: footprint.WidthDip);
+
+            if (iconSize == MinimumIconSizeDip)
+            {
+                minimumLayout = compactLayout;
+            }
+
+            if (!FitsViewport(compactLayout, availableWidthDip, availableHeightDip))
+            {
+                continue;
+            }
+
+            var largestFittingScale = 0.0;
+            var bestLayout = compactLayout;
+            var upperScale = 1.0;
+            var fullScaleLayout = CalculateScaledItems(
+                itemCount,
+                edge,
+                labelMode,
+                iconSize,
+                footprint,
+                upperScale);
+
+            if (FitsViewport(fullScaleLayout, availableWidthDip, availableHeightDip))
+            {
+                return fullScaleLayout;
+            }
+
+            // The compact candidate establishes the guaranteed fit; binary search maximizes
+            // the shared radius/tier-step scale without changing the footprint or angles.
+            for (var iteration = 0; iteration < ViewportScaleSearchIterations; iteration++)
+            {
+                var candidateScale = (largestFittingScale + upperScale) / 2;
+                var candidate = CalculateScaledItems(
+                    itemCount,
+                    edge,
+                    labelMode,
+                    iconSize,
+                    footprint,
+                    candidateScale);
+
+                if (FitsViewport(candidate, availableWidthDip, availableHeightDip))
+                {
+                    largestFittingScale = candidateScale;
+                    bestLayout = candidate;
+                }
+                else
+                {
+                    upperScale = candidateScale;
+                }
+            }
+
+            return bestLayout;
+        }
+
+        throw CreateViewportFitException(
+            itemCount,
+            edge,
+            labelMode,
+            availableWidthDip,
+            availableHeightDip,
+            minimumLayout ?? throw new InvalidOperationException("A minimum supported layout was not evaluated."));
+    }
+
+    private static FanLayoutResult CalculateScaledItems(
+        int itemCount,
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode,
+        double iconSizeDip,
+        PlacementFootprint footprint,
+        double geometryScale)
+    {
+        return CalculateItems(
+            itemCount,
+            edge,
+            labelMode,
+            iconSizeDip,
+            BaseRadiusDip * geometryScale,
+            OuterTierStepDip * geometryScale,
+            footprint.WidthDip);
+    }
+
+    private static FanLayoutResult CalculateItems(
+        int itemCount,
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode,
+        double iconSizeDip,
+        double baseRadiusDip,
+        double tierStepDip,
+        double minimumChordDip)
+    {
+        var footprint = GetPlacementFootprint(iconSizeDip, labelMode);
         var tiers = PartitionItems(itemCount);
         var items = new List<FanItemPlacement>(itemCount);
         var previousRadius = 0.0;
@@ -51,8 +200,12 @@ public static class FanLayoutCalculator
                 tier.Tier,
                 angles,
                 items,
-                minimumChord,
-                previousRadius);
+                minimumChordDip,
+                previousRadius,
+                edge,
+                footprint,
+                baseRadiusDip,
+                tierStepDip);
 
             for (var tierIndex = 0; tierIndex < angles.Count; tierIndex++)
             {
@@ -64,7 +217,7 @@ public static class FanLayoutCalculator
                     tier.Tier,
                     angle,
                     radius,
-                    iconSize,
+                    iconSizeDip,
                     x,
                     y));
             }
@@ -72,7 +225,7 @@ public static class FanLayoutCalculator
             previousRadius = radius;
         }
 
-        return CreateItemResult(items, reservedHalfExtent);
+        return CreateItemResult(items, footprint);
     }
 
     private static IReadOnlyList<TierPartition> PartitionItems(int itemCount)
@@ -137,9 +290,13 @@ public static class FanLayoutCalculator
         IReadOnlyList<double> angles,
         IReadOnlyList<FanItemPlacement> previousItems,
         double minimumChord,
-        double previousRadius)
+        double previousRadius,
+        TaskbarEdge edge,
+        PlacementFootprint footprint,
+        double baseRadiusDip,
+        double tierStepDip)
     {
-        var radius = BaseRadiusDip + (OuterTierStepDip * tier);
+        var radius = baseRadiusDip + (tierStepDip * tier);
 
         if (angles.Count > 1)
         {
@@ -150,7 +307,7 @@ public static class FanLayoutCalculator
 
         if (previousRadius > 0)
         {
-            radius = Math.Max(radius, previousRadius + OuterTierStepDip);
+            radius = Math.Max(radius, previousRadius + tierStepDip);
         }
 
         foreach (var previousItem in previousItems)
@@ -167,7 +324,104 @@ public static class FanLayoutCalculator
             }
         }
 
+        return MinimumAabbSeparatedRadius(
+            radius,
+            angles,
+            previousItems,
+            edge,
+            footprint);
+    }
+
+    private static double MinimumAabbSeparatedRadius(
+        double initialRadius,
+        IReadOnlyList<double> angles,
+        IReadOnlyList<FanItemPlacement> previousItems,
+        TaskbarEdge edge,
+        PlacementFootprint footprint)
+    {
+        var radius = initialRadius;
+
+        for (var left = 0; left < angles.Count; left++)
+        {
+            var leftUnit = ToPivotCoordinates(edge, angles[left], 1);
+
+            for (var right = left + 1; right < angles.Count; right++)
+            {
+                var rightUnit = ToPivotCoordinates(edge, angles[right], 1);
+                var xComponent = Math.Abs(leftUnit.X - rightUnit.X);
+                var yComponent = Math.Abs(leftUnit.Y - rightUnit.Y);
+                var xRadius = xComponent > AxisCoefficientEpsilon
+                    ? (footprint.WidthDip + CollisionClearanceDip) / xComponent
+                    : double.PositiveInfinity;
+                var yRadius = yComponent > AxisCoefficientEpsilon
+                    ? (footprint.HeightDip + CollisionClearanceDip) / yComponent
+                    : double.PositiveInfinity;
+
+                radius = Math.Max(radius, Math.Min(xRadius, yRadius));
+            }
+        }
+
+        var forbiddenRadiusRanges = new List<RadiusRange>();
+
+        foreach (var angle in angles)
+        {
+            var unit = ToPivotCoordinates(edge, angle, 1);
+
+            foreach (var previousItem in previousItems)
+            {
+                // Each axis yields an open radius interval in which that axis overlaps.
+                // Their intersection is precisely where the two AABBs overlap.
+                var xRange = GetOverlapRadiusRange(
+                    unit.X,
+                    previousItem.XDip,
+                    footprint.WidthDip + CollisionClearanceDip);
+                var yRange = GetOverlapRadiusRange(
+                    unit.Y,
+                    previousItem.YDip,
+                    footprint.HeightDip + CollisionClearanceDip);
+
+                if (xRange is not null && yRange is not null)
+                {
+                    var start = Math.Max(xRange.Value.Start, yRange.Value.Start);
+                    var end = Math.Min(xRange.Value.End, yRange.Value.End);
+
+                    if (start < end)
+                    {
+                        forbiddenRadiusRanges.Add(new RadiusRange(start, end));
+                    }
+                }
+            }
+        }
+
+        forbiddenRadiusRanges.Sort();
+
+        foreach (var range in forbiddenRadiusRanges)
+        {
+            if (range.Start < radius && radius < range.End)
+            {
+                radius = range.End;
+            }
+        }
+
         return radius;
+    }
+
+    private static RadiusRange? GetOverlapRadiusRange(
+        double unitCoordinate,
+        double previousCoordinate,
+        double footprintSize)
+    {
+        if (Math.Abs(unitCoordinate) <= AxisCoefficientEpsilon)
+        {
+            return Math.Abs(previousCoordinate) < footprintSize
+                ? new RadiusRange(double.NegativeInfinity, double.PositiveInfinity)
+                : null;
+        }
+
+        var first = (previousCoordinate - footprintSize) / unitCoordinate;
+        var second = (previousCoordinate + footprintSize) / unitCoordinate;
+
+        return new RadiusRange(Math.Min(first, second), Math.Max(first, second));
     }
 
     private static double MinimumRadiusFromOuterPoint(
@@ -212,7 +466,7 @@ public static class FanLayoutCalculator
 
     private static FanLayoutResult CreateItemResult(
         IReadOnlyList<FanItemPlacement> items,
-        double reservedHalfExtent)
+        PlacementFootprint footprint)
     {
         var minimumX = 0.0;
         var maximumX = 0.0;
@@ -221,10 +475,10 @@ public static class FanLayoutCalculator
 
         foreach (var item in items)
         {
-            minimumX = Math.Min(minimumX, item.XDip - reservedHalfExtent);
-            maximumX = Math.Max(maximumX, item.XDip + reservedHalfExtent);
-            minimumY = Math.Min(minimumY, item.YDip - reservedHalfExtent);
-            maximumY = Math.Max(maximumY, item.YDip + reservedHalfExtent);
+            minimumX = Math.Min(minimumX, item.XDip - (footprint.WidthDip / 2));
+            maximumX = Math.Max(maximumX, item.XDip + (footprint.WidthDip / 2));
+            minimumY = Math.Min(minimumY, item.YDip - (footprint.HeightDip / 2));
+            maximumY = Math.Max(maximumY, item.YDip + (footprint.HeightDip / 2));
         }
 
         return CreateResultFromBounds(
@@ -296,15 +550,54 @@ public static class FanLayoutCalculator
             maximumY - minimumY);
     }
 
-    private static double GetLabelChordAdjustmentDip(LabelDisplayMode labelMode)
+    private static double GetLabelHeightAdjustmentDip(LabelDisplayMode labelMode)
     {
         return labelMode switch
         {
-            LabelDisplayMode.Hidden => HiddenLabelChordAdjustmentDip,
-            LabelDisplayMode.HoverOrFocus => HoverOrFocusLabelChordAdjustmentDip,
-            LabelDisplayMode.Always => AlwaysLabelChordAdjustmentDip,
+            LabelDisplayMode.Hidden => HiddenLabelHeightAdjustmentDip,
+            LabelDisplayMode.HoverOrFocus => HoverOrFocusLabelHeightAdjustmentDip,
+            LabelDisplayMode.Always => AlwaysLabelHeightAdjustmentDip,
             _ => throw new ArgumentOutOfRangeException(nameof(labelMode), labelMode, null)
         };
+    }
+
+    private static PlacementFootprint GetPlacementFootprint(
+        double iconSizeDip,
+        LabelDisplayMode labelMode)
+    {
+        return new PlacementFootprint(
+            iconSizeDip,
+            iconSizeDip + GetLabelHeightAdjustmentDip(labelMode));
+    }
+
+    private static bool FitsViewport(
+        FanLayoutResult layout,
+        double availableWidthDip,
+        double availableHeightDip)
+    {
+        return layout.VisualWidthDip <= availableWidthDip
+            && layout.VisualHeightDip <= availableHeightDip;
+    }
+
+    private static ArgumentException CreateViewportFitException(
+        int itemCount,
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode,
+        double availableWidthDip,
+        double availableHeightDip,
+        FanLayoutResult minimumLayout)
+    {
+        var geometry = itemCount == 0
+            ? "notice card"
+            : $"{itemCount}-item fan at the minimum supported {MinimumIconSizeDip:0}-DIP icon size";
+
+        return new ArgumentException(
+            $"The {geometry} cannot fit within the {availableWidthDip:0.###} x " +
+            $"{availableHeightDip:0.###} DIP viewport for a {edge} taskbar with " +
+            $"{labelMode} labels. The minimum layout requires at least " +
+            $"{minimumLayout.VisualWidthDip:0.###} x " +
+            $"{minimumLayout.VisualHeightDip:0.###} DIP while preserving its " +
+            "tier partition, angles, and non-overlapping reserved footprints.");
     }
 
     private static double DegreesToRadians(double degrees) => degrees * Math.PI / 180;
@@ -322,6 +615,33 @@ public static class FanLayoutCalculator
         if (!Enum.IsDefined(labelMode))
         {
             throw new ArgumentOutOfRangeException(nameof(labelMode), labelMode, null);
+        }
+    }
+
+    private static void ValidatePositiveFinite(double value, string parameterName)
+    {
+        if (!double.IsFinite(value) || value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                value,
+                "The viewport dimension must be finite and positive.");
+        }
+    }
+
+    private readonly record struct PlacementFootprint(
+        double WidthDip,
+        double HeightDip);
+
+    private readonly record struct RadiusRange(double Start, double End)
+        : IComparable<RadiusRange>
+    {
+        public int CompareTo(RadiusRange other)
+        {
+            var startComparison = Start.CompareTo(other.Start);
+            return startComparison != 0
+                ? startComparison
+                : End.CompareTo(other.End);
         }
     }
 
