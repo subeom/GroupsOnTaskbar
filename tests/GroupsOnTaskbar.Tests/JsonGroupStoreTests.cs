@@ -630,6 +630,7 @@ public sealed class JsonGroupStoreTests
 
         var exception = await Assert.ThrowsAsync<IOException>(
             () => store.BackUpAndResetAsync());
+        var state = await store.LoadStateAsync();
 
         Assert.False(exception is ConfigurationSourceChangedException);
         Assert.IsType<FileNotFoundException>(exception.InnerException);
@@ -640,8 +641,10 @@ public sealed class JsonGroupStoreTests
             StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(publishedBackupPath);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(publishedBackupPath));
-        Assert.False(File.Exists(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+        Assert.Equal(ConfigurationLoadKind.UnsupportedSchema, state.Kind);
     }
 
     [Fact]
@@ -719,6 +722,304 @@ public sealed class JsonGroupStoreTests
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenSourceDisappearsBeforeDisplacement_RestoresFromBackup()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var settingsDeleted = false;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeMove = (_, destinationPath) =>
+            {
+                if (!settingsDeleted
+                    && string.Equals(
+                        Path.GetFullPath(destinationPath),
+                        settingsPath,
+                        StringComparison.Ordinal))
+                {
+                    settingsDeleted = true;
+                    File.Delete(settingsPath);
+                }
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            hooks);
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+        var state = await store.LoadStateAsync();
+
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
+        Assert.True(settingsDeleted);
+        Assert.Contains(
+            "displaced",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Empty(
+            Directory.GetFiles(
+                temporaryDirectory.Path,
+                "settings-v1.pre-reset-*.json"));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.NotEmpty(state.Reasons);
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenDisplacementMoveThrowsWithSourcePresent_PreservesSourceAndClearsJournal()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var moveFailure = new IOException("Injected source displacement failure.");
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeMove = (_, destinationPath) =>
+            {
+                if (string.Equals(
+                        Path.GetFullPath(destinationPath),
+                        settingsPath,
+                        StringComparison.Ordinal))
+                {
+                    throw moveFailure;
+                }
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            hooks);
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
+        Assert.Same(moveFailure, exception);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenCanceledAfterSourceDisappears_RestoresThenPropagatesCancellation()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        using var cancellationSource = new CancellationTokenSource();
+        var settingsDeleted = false;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeMove = (_, destinationPath) =>
+                {
+                    if (!settingsDeleted
+                        && string.Equals(
+                            Path.GetFullPath(destinationPath),
+                            settingsPath,
+                            StringComparison.Ordinal))
+                    {
+                        settingsDeleted = true;
+                        File.Delete(settingsPath);
+                        cancellationSource.Cancel();
+                    }
+                }
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => store.BackUpAndResetAsync(cancellationSource.Token));
+        var state = await store.LoadStateAsync();
+
+        Assert.True(settingsDeleted);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenRestoreAfterFailedDisplacementFails_PreservesRestartRecovery()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var settingsMoveCount = 0;
+        var restoreFailure = new IOException("Injected restoration move failure.");
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeMove = (_, destinationPath) =>
+                {
+                    if (!string.Equals(
+                            Path.GetFullPath(destinationPath),
+                            settingsPath,
+                            StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    settingsMoveCount++;
+                    if (settingsMoveCount == 1)
+                    {
+                        File.Delete(settingsPath);
+                        return;
+                    }
+
+                    throw restoreFailure;
+                }
+            });
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
+        Assert.Contains(
+            "restart recovery",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+
+        var state = await new JsonGroupStore(temporaryDirectory.Path).LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenBackupChangesBeforeRestore_RejectsRestoreAndPreservesJournal()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var tamperedBackupBytes = "{ tampered-backup"u8.ToArray();
+        var settingsDeleted = false;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeMove = (_, destinationPath) =>
+                {
+                    if (settingsDeleted
+                        || !string.Equals(
+                            Path.GetFullPath(destinationPath),
+                            settingsPath,
+                            StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    settingsDeleted = true;
+                    File.Delete(settingsPath);
+                    File.WriteAllBytes(backupPath, tamperedBackupBytes);
+                }
+            });
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+        var state = await store.LoadStateAsync();
+
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
+        Assert.Contains(
+            "restart recovery",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(settingsPath));
+        Assert.Equal(tamperedBackupBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+        Assert.Equal(ConfigurationLoadKind.Unreadable, state.Kind);
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenExternalSettingsAppearDuringRestore_PreservesExternalSource()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        var externalBytes = """{"schemaVersion":99,"revision":"external"}"""u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var settingsMoveCount = 0;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeMove = (_, destinationPath) =>
+                {
+                    if (!string.Equals(
+                            Path.GetFullPath(destinationPath),
+                            settingsPath,
+                            StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    settingsMoveCount++;
+                    if (settingsMoveCount == 1)
+                    {
+                        File.Delete(settingsPath);
+                        return;
+                    }
+
+                    File.WriteAllBytes(settingsPath, externalBytes);
+                }
+            });
+
+        var exception = await Assert.ThrowsAsync<ConfigurationSourceChangedException>(
+            () => store.BackUpAndResetAsync());
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(settingsPath, exception.SettingsPath);
+        Assert.Equal(externalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+        Assert.Equal(ConfigurationLoadKind.UnsupportedSchema, state.Kind);
     }
 
     [Fact]
