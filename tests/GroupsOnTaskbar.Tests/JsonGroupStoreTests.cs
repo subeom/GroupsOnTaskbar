@@ -236,6 +236,12 @@ public sealed class JsonGroupStoreTests
         Assert.NotNull(resetState.Configuration);
         Assert.Equal(LauncherConfiguration.CurrentSchemaVersion, resetState.Configuration.SchemaVersion);
         Assert.Empty(resetState.Configuration.Groups);
+        var displacedPaths = Directory.GetFiles(
+            temporaryDirectory.Path,
+            "settings-v1.pre-reset-*.json");
+        Assert.Single(displacedPaths);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(displacedPaths[0]));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
     }
 
     [Fact]
@@ -561,6 +567,95 @@ public sealed class JsonGroupStoreTests
 
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenFinalBackupVerificationIsTampered_RestoresOriginalWithoutReset()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var finalVerificationCalled = false;
+        var originalWasDisplacedAtFinalVerification = false;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeFinalBackupVerification = path =>
+            {
+                finalVerificationCalled = true;
+                originalWasDisplacedAtFinalVerification = !File.Exists(settingsPath);
+                Assert.Equal(backupPath, path);
+                using var stream = new FileStream(
+                    path,
+                    FileMode.Append,
+                    FileAccess.Write,
+                    FileShare.None);
+                stream.WriteByte(0);
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            hooks);
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
+        Assert.True(finalVerificationCalled);
+        Assert.True(originalWasDisplacedAtFinalVerification);
+        Assert.Contains("backup length", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes.Length + 1, (await File.ReadAllBytesAsync(backupPath)).Length);
+        Assert.Empty(
+            Directory.GetFiles(
+                temporaryDirectory.Path,
+                "settings-v1.pre-reset-*.json"));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenExternalWriterPublishesBeforeReset_PreservesExternalAndDisplacedFiles()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        var externalBytes = """{"schemaVersion":99,"revision":"external"}"""u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var beforeResetPublishCalled = false;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeResetPublish = path =>
+            {
+                beforeResetPublishCalled = true;
+                Assert.Equal(settingsPath, path);
+                File.WriteAllBytes(path, externalBytes);
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            hooks);
+
+        var exception = await Assert.ThrowsAsync<ConfigurationSourceChangedException>(
+            () => store.BackUpAndResetAsync());
+
+        Assert.True(beforeResetPublishCalled);
+        Assert.Equal(settingsPath, exception.SettingsPath);
+        Assert.Equal(externalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        var displacedPath = Assert.Single(
+            Directory.GetFiles(
+                temporaryDirectory.Path,
+                "settings-v1.pre-reset-*.json"));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(displacedPath));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
     }
 

@@ -210,7 +210,7 @@ public sealed class JsonGroupStore : IGroupStore
     private async Task SaveCoreAsync(
         LauncherConfiguration configuration,
         CancellationToken cancellationToken,
-        byte[]? expectedSourceBytes = null)
+        ResetCommitContext? resetCommit = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -235,9 +235,9 @@ public sealed class JsonGroupStore : IGroupStore
         await WriteJsonAtomicallyAsync(
             _settingsPath,
             normalized,
-            overwrite: true,
+            overwrite: resetCommit is null,
             cancellationToken,
-            expectedSourceBytes).ConfigureAwait(false);
+            resetCommit).ConfigureAwait(false);
     }
 
     public Task<string> BackUpAndResetAsync(
@@ -320,14 +320,11 @@ public sealed class JsonGroupStore : IGroupStore
             backupPath,
             originalBytes,
             cancellationToken).ConfigureAwait(false);
-        await VerifySourceUnchangedAsync(
-            originalBytes,
-            cancellationToken).ConfigureAwait(false);
 
         await SaveCoreAsync(
             LauncherConfiguration.Empty,
             cancellationToken,
-            originalBytes).ConfigureAwait(false);
+            new ResetCommitContext(originalBytes, backupPath)).ConfigureAwait(false);
         return backupPath;
     }
 
@@ -336,7 +333,7 @@ public sealed class JsonGroupStore : IGroupStore
         LauncherConfiguration configuration,
         bool overwrite,
         CancellationToken cancellationToken,
-        byte[]? expectedSourceBytes = null)
+        ResetCommitContext? resetCommit = null)
     {
         var temporaryPath = CreateTemporaryPath(destinationPath);
 
@@ -360,18 +357,90 @@ public sealed class JsonGroupStore : IGroupStore
             }
 
             _testHooks?.BeforeMove?.Invoke(temporaryPath, destinationPath);
-            if (expectedSourceBytes is not null)
+            if (resetCommit is null)
             {
-                await VerifySourceUnchangedAsync(
-                    expectedSourceBytes,
+                File.Move(temporaryPath, destinationPath, overwrite);
+            }
+            else
+            {
+                await PublishResetAsync(
+                    temporaryPath,
+                    destinationPath,
+                    resetCommit,
                     cancellationToken).ConfigureAwait(false);
             }
-
-            File.Move(temporaryPath, destinationPath, overwrite);
         }
         finally
         {
             DeleteTemporaryFile(temporaryPath);
+        }
+    }
+
+    private async Task PublishResetAsync(
+        string temporaryPath,
+        string destinationPath,
+        ResetCommitContext resetCommit,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var displacedPath = CreateDisplacedResetPath();
+        try
+        {
+            File.Move(destinationPath, displacedPath, overwrite: false);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                "The settings file could not be displaced for recovery. Your saved settings were not replaced.",
+                exception);
+        }
+
+        try
+        {
+            await VerifyDisplacedSourceAsync(
+                displacedPath,
+                destinationPath,
+                resetCommit.ExpectedSourceBytes,
+                cancellationToken).ConfigureAwait(false);
+
+            _testHooks?.BeforeFinalBackupVerification?.Invoke(resetCommit.BackupPath);
+            await VerifyBackupAsync(
+                resetCommit.BackupPath,
+                resetCommit.ExpectedSourceBytes,
+                cancellationToken).ConfigureAwait(false);
+
+            _testHooks?.BeforeResetPublish?.Invoke(destinationPath);
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                File.Move(temporaryPath, destinationPath, overwrite: false);
+                // Retain the displaced file as a verified pre-reset rollback copy.
+            }
+            catch (Exception exception) when (
+                (exception is IOException or UnauthorizedAccessException)
+                && FileOrDirectoryExists(destinationPath))
+            {
+                throw new ConfigurationSourceChangedException(
+                    destinationPath,
+                    exception);
+            }
+        }
+        catch (Exception failure)
+        {
+            var restorationFailure = RestoreDisplacedOriginal(
+                displacedPath,
+                destinationPath);
+            if (restorationFailure is not null)
+            {
+                throw new AggregateException(
+                    $"The reset failed, and the displaced original '{displacedPath}' could not be restored without overwriting '{destinationPath}'.",
+                    failure,
+                    restorationFailure);
+            }
+
+            throw;
         }
     }
 
@@ -493,33 +562,75 @@ public sealed class JsonGroupStore : IGroupStore
         }
     }
 
-    private async Task VerifySourceUnchangedAsync(
-        byte[] originalBytes,
+    private static async Task VerifyDisplacedSourceAsync(
+        string displacedPath,
+        string destinationPath,
+        byte[] expectedBytes,
         CancellationToken cancellationToken)
     {
-        byte[] currentBytes;
+        byte[] displacedBytes;
         try
         {
-            currentBytes = await File.ReadAllBytesAsync(
-                _settingsPath,
+            displacedBytes = await File.ReadAllBytesAsync(
+                displacedPath,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
         {
             throw new IOException(
-                "The settings file could not be verified before recovery. Your saved settings were not replaced.",
+                "The displaced settings file could not be verified before recovery. Your saved settings were not replaced.",
                 exception);
         }
 
-        if (currentBytes.LongLength != originalBytes.LongLength
+        if (displacedBytes.LongLength != expectedBytes.LongLength
             || !CryptographicOperations.FixedTimeEquals(
-                SHA256.HashData(currentBytes),
-                SHA256.HashData(originalBytes)))
+                SHA256.HashData(displacedBytes),
+                SHA256.HashData(expectedBytes)))
         {
-            throw new ConfigurationSourceChangedException(_settingsPath);
+            throw new ConfigurationSourceChangedException(destinationPath);
         }
     }
+
+    private static Exception? RestoreDisplacedOriginal(
+        string displacedPath,
+        string destinationPath)
+    {
+        if (FileOrDirectoryExists(destinationPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            File.Move(displacedPath, destinationPath, overwrite: false);
+            return null;
+        }
+        catch (Exception exception) when (
+            (exception is IOException or UnauthorizedAccessException)
+            && FileOrDirectoryExists(destinationPath))
+        {
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
+    private string CreateDisplacedResetPath()
+    {
+        var timestamp = _timeProvider
+            .GetUtcNow()
+            .UtcDateTime
+            .ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        return Path.Combine(
+            _rootPath,
+            $"settings-v1.pre-reset-{timestamp}-{Guid.NewGuid():N}.json");
+    }
+
+    private static bool FileOrDirectoryExists(string path)
+        => File.Exists(path) || Directory.Exists(path);
 
     private static string CreateTemporaryPath(string destinationPath)
         => Path.Combine(
@@ -556,4 +667,8 @@ public sealed class JsonGroupStore : IGroupStore
     private static IReadOnlyList<string> FormatIssues(
         IReadOnlyList<ValidationIssue> issues)
         => issues.Select(issue => $"{issue.Field}: {issue.Message}").ToArray();
+
+    private sealed record ResetCommitContext(
+        byte[] ExpectedSourceBytes,
+        string BackupPath);
 }
