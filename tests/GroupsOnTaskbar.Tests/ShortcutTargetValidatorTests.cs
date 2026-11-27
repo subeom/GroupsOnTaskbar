@@ -1,9 +1,45 @@
+using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Validation;
 
 namespace GroupsOnTaskbar.Tests;
 
 public sealed class ShortcutTargetValidatorTests
 {
+    [Theory]
+    [InlineData(
+        @"C:\Links\Preview\..\App.lnk",
+        WindowsTargetKind.ShellLink)]
+    [InlineData(
+        @"C:\Links\App.lnk\.",
+        WindowsTargetKind.ShellLink)]
+    [InlineData(
+        @"C:\Tools\..\App.exe",
+        WindowsTargetKind.Executable)]
+    public void ClassifyPath_NormalizesBeforeClassifying(
+        string path,
+        WindowsTargetKind expectedKind)
+    {
+        var kind = ShortcutTargetValidator.ClassifyPath(path);
+
+        Assert.Equal(expectedKind, kind);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(@"relative\App.exe")]
+    [InlineData(@"\rooted\App.lnk")]
+    [InlineData("/not/windows/App.exe")]
+    [InlineData(@"C:\Apps\App.cmd")]
+    public void ClassifyPath_WhenPathCannotBeClassified_ThrowsArgumentException(string? path)
+    {
+        var exception = Assert.Throws<ArgumentException>(
+            () => ShortcutTargetValidator.ClassifyPath(path!));
+
+        Assert.Equal("targetPath", exception.ParamName);
+    }
+
     [Theory]
     [InlineData(@"C:\Apps\Paint.exe", true)]
     [InlineData(@"C:\Apps\Paint.lnk", true)]

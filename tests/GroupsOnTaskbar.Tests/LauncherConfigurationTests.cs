@@ -63,7 +63,8 @@ public sealed class LauncherConfigurationTests
     [InlineData(@"relative\App.lnk")]
     [InlineData(@"\rooted\App.lnk")]
     [InlineData("/not/windows/App.lnk")]
-    public void Compatibility_constructor_rejects_non_absolute_Windows_paths(string targetPath)
+    [InlineData(@"C:\Apps\App.cmd")]
+    public void Compatibility_constructor_rejects_invalid_target_paths(string targetPath)
     {
         var exception = Assert.Throws<ArgumentException>(
             () => new AppShortcut(Guid.NewGuid(), "App", targetPath, 0));

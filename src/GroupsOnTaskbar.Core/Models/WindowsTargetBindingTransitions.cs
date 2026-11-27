@@ -6,10 +6,14 @@ internal static class WindowsTargetBindingTransitions
 {
     internal static WindowsTargetBinding Create(string targetPath)
     {
-        var normalizedTargetPath = NormalizeTargetPath(targetPath);
-        var kind = normalizedTargetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-            ? WindowsTargetKind.ShellLink
-            : WindowsTargetKind.Executable;
+        var kind = ClassifyPath(targetPath, out var normalizedTargetPath);
+        return Create(kind, normalizedTargetPath);
+    }
+
+    private static WindowsTargetBinding Create(
+        WindowsTargetKind kind,
+        string normalizedTargetPath)
+    {
         return new WindowsTargetBinding(
             kind,
             normalizedTargetPath,
@@ -21,20 +25,34 @@ internal static class WindowsTargetBindingTransitions
         WindowsTargetBinding existing,
         string targetPath)
     {
-        var normalizedTargetPath = NormalizeTargetPath(targetPath);
+        var kind = ClassifyPath(targetPath, out var normalizedTargetPath);
         return WindowsTargetPathPolicy.AreEqual(existing.Path, normalizedTargetPath)
             ? existing
-            : Create(normalizedTargetPath);
+            : Create(kind, normalizedTargetPath);
     }
 
-    private static string NormalizeTargetPath(string targetPath)
+    internal static WindowsTargetKind ClassifyPath(
+        string targetPath,
+        out string normalizedTargetPath)
     {
-        if (!WindowsTargetPathPolicy.TryNormalize(targetPath, out var normalizedTargetPath))
+        if (!WindowsTargetPathPolicy.TryNormalize(targetPath, out normalizedTargetPath))
         {
             throw new ArgumentException("The target path is required.", nameof(targetPath));
         }
 
-        return normalizedTargetPath;
+        if (normalizedTargetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            return WindowsTargetKind.ShellLink;
+        }
+
+        if (normalizedTargetPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return WindowsTargetKind.Executable;
+        }
+
+        throw new ArgumentException(
+            "Only .exe and .lnk targets are supported.",
+            nameof(targetPath));
     }
 
     internal static WindowsTargetBinding NormalizeVerifiedResolvedPath(

@@ -8,9 +8,7 @@ namespace GroupsOnTaskbar.Core.Validation;
 public static class ShortcutTargetValidator
 {
     public static WindowsTargetKind ClassifyPath(string path)
-        => path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-            ? WindowsTargetKind.ShellLink
-            : WindowsTargetKind.Executable;
+        => WindowsTargetBindingTransitions.ClassifyPath(path, out _);
 
     public static bool IsSupportedExtension(string path)
     {

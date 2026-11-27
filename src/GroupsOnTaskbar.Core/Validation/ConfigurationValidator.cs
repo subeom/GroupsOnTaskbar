@@ -8,6 +8,7 @@ public static class ConfigurationValidator
 {
     public const int MaximumGroupNameLength = 60;
     public const int MaximumShortcutNameLength = 100;
+    private const int MaximumEntryFileNameLength = 255;
     private static readonly char[] InvalidEntryFileNameCharacters =
         ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
     private static readonly string[] ReservedWindowsDeviceStems =
@@ -26,6 +27,9 @@ public static class ConfigurationValidator
         "COM7",
         "COM8",
         "COM9",
+        "COM¹",
+        "COM²",
+        "COM³",
         "LPT1",
         "LPT2",
         "LPT3",
@@ -34,7 +38,10 @@ public static class ConfigurationValidator
         "LPT6",
         "LPT7",
         "LPT8",
-        "LPT9"
+        "LPT9",
+        "LPT¹",
+        "LPT²",
+        "LPT³"
     ];
 
     public static IReadOnlyList<ValidationIssue> Validate(LauncherConfiguration configuration)
@@ -221,6 +228,7 @@ public static class ConfigurationValidator
             || entryFileName == "."
             || entryFileName == ".."
             || !entryFileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            || entryFileName.Length > MaximumEntryFileNameLength
             || entryFileName[^1] is '.' or ' '
             || entryFileName.IndexOfAny(InvalidEntryFileNameCharacters) >= 0
             || entryFileName.Any(char.IsControl)
@@ -241,8 +249,9 @@ public static class ConfigurationValidator
 
     private static bool HasReservedWindowsDeviceStem(string entryFileName)
     {
-        var extensionIndex = entryFileName.Length - ".lnk".Length;
-        var stem = entryFileName[..extensionIndex];
+        var stem = entryFileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            ? entryFileName[..^".lnk".Length]
+            : entryFileName;
         var firstDotIndex = stem.IndexOf('.');
         if (firstDotIndex >= 0)
         {

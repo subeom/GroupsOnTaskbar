@@ -465,6 +465,19 @@ public sealed class ConfigurationValidatorTests
     [InlineData("COM9.lnk")]
     [InlineData("LPT1.lnk")]
     [InlineData("LPT9.lnk")]
+    [InlineData("COM¹")]
+    [InlineData("COM²")]
+    [InlineData("COM³")]
+    [InlineData("LPT¹")]
+    [InlineData("LPT²")]
+    [InlineData("LPT³")]
+    [InlineData("com¹.lnk")]
+    [InlineData("Com².LNK")]
+    [InlineData("com³.lnk")]
+    [InlineData("lpt¹.lnk")]
+    [InlineData("Lpt².LNK")]
+    [InlineData("lpt³.lnk")]
+    [InlineData("COM¹.preview.lnk")]
     [InlineData("foo.lnk.")]
     [InlineData("foo.lnk ")]
     public void Validate_WhenEntryFileNameIsInvalid_ReturnsEntryFileNameIssue(string entryFileName)
@@ -482,9 +495,51 @@ public sealed class ConfigurationValidatorTests
         Assert.Contains(issues, issue => issue.Field == "groups[0].entryFileName");
     }
 
+    [Fact]
+    public void Validate_WhenEntryFileNameIs256Utf16CodeUnits_ReturnsEntryFileNameIssue()
+    {
+        var entryFileName = new string('a', 252) + ".lnk";
+        var group = new AppGroup(
+            Guid.NewGuid(),
+            "Group",
+            0,
+            entryFileName,
+            [],
+            GroupIconAppearance.Default);
+
+        Assert.Equal(256, entryFileName.Length);
+
+        var issues = ConfigurationValidator.Validate(TestConfiguration.V2(group));
+
+        Assert.Contains(issues, issue => issue.Field == "groups[0].entryFileName");
+    }
+
+    [Fact]
+    public void Validate_WhenEntryFileNameIs255Utf16CodeUnits_ReturnsNoEntryFileNameIssue()
+    {
+        var entryFileName = new string('a', 251) + ".lnk";
+        var group = new AppGroup(
+            Guid.NewGuid(),
+            "Group",
+            0,
+            entryFileName,
+            [],
+            GroupIconAppearance.Default);
+
+        Assert.Equal(255, entryFileName.Length);
+
+        var issues = ConfigurationValidator.Validate(TestConfiguration.V2(group));
+
+        Assert.DoesNotContain(
+            issues,
+            issue => issue.Field == "groups[0].entryFileName");
+    }
+
     [Theory]
     [InlineData("bad .lnk")]
     [InlineData("Work.LNK")]
+    [InlineData("COM¹x.lnk")]
+    [InlineData("Work.COM¹.lnk")]
     public void Validate_WhenEntryFileNameIsValid_ReturnsNoEntryFileNameIssue(string entryFileName)
     {
         var group = new AppGroup(
