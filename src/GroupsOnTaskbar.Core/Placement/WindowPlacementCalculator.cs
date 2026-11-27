@@ -47,14 +47,73 @@ public static class WindowPlacementCalculator
         return new ScreenRect(x, y, windowWidth, windowHeight);
     }
 
+    public static ScreenRect CalculateEnvelope(
+        ScreenRect monitor,
+        ScreenRect workArea,
+        int cursorX,
+        int cursorY,
+        double visualWidthDip,
+        double visualHeightDip,
+        double scale,
+        TaskbarEdge? knownEdge = null)
+    {
+        ValidatePositiveFinite(visualWidthDip, nameof(visualWidthDip));
+        ValidatePositiveFinite(visualHeightDip, nameof(visualHeightDip));
+        ValidatePositiveFinite(scale, nameof(scale));
+        ThrowIfInvalidWorkArea(workArea);
+
+        var width = ToPhysicalPixels(visualWidthDip, scale, nameof(visualWidthDip));
+        var height = ToPhysicalPixels(visualHeightDip, scale, nameof(visualHeightDip));
+
+        if (width > workArea.Width)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(visualWidthDip),
+                "The visual width must fit inside the work area at the requested scale.");
+        }
+
+        if (height > workArea.Height)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(visualHeightDip),
+                "The visual height must fit inside the work area at the requested scale.");
+        }
+
+        var edge = knownEdge ?? InferTaskbarEdge(monitor, workArea);
+
+        if (!Enum.IsDefined(edge))
+        {
+            throw new ArgumentOutOfRangeException(nameof(knownEdge), knownEdge, null);
+        }
+
+        var x = edge switch
+        {
+            TaskbarEdge.Left => (long)workArea.X,
+            TaskbarEdge.Right => (long)workArea.Right - width,
+            _ => (long)cursorX - (width / 2L)
+        };
+
+        var y = edge switch
+        {
+            TaskbarEdge.Top => (long)workArea.Y,
+            TaskbarEdge.Bottom => (long)workArea.Bottom - height,
+            _ => (long)cursorY - (height / 2L)
+        };
+
+        x = Math.Clamp(x, workArea.X, (long)workArea.Right - width);
+        y = Math.Clamp(y, workArea.Y, (long)workArea.Bottom - height);
+
+        return new ScreenRect((int)x, (int)y, width, height);
+    }
+
     private static TaskbarEdge InferTaskbarEdge(ScreenRect monitor, ScreenRect workArea)
     {
-        var leftInset = workArea.X - monitor.X;
-        var topInset = workArea.Y - monitor.Y;
-        var rightInset = monitor.Right - workArea.Right;
-        var bottomInset = monitor.Bottom - workArea.Bottom;
+        var leftInset = (long)workArea.X - monitor.X;
+        var topInset = (long)workArea.Y - monitor.Y;
+        var rightInset = (long)monitor.Right - workArea.Right;
+        var bottomInset = (long)monitor.Bottom - workArea.Bottom;
 
-        var largestInset = 0;
+        var largestInset = 0L;
         var edge = TaskbarEdge.Bottom;
 
         if (leftInset > largestInset)
@@ -81,5 +140,45 @@ public static class WindowPlacementCalculator
         }
 
         return edge;
+    }
+
+    private static void ValidatePositiveFinite(double value, string parameterName)
+    {
+        if (!double.IsFinite(value) || value <= 0)
+        {
+            throw new ArgumentOutOfRangeException(parameterName, value, null);
+        }
+    }
+
+    private static int ToPhysicalPixels(double dip, double scale, string parameterName)
+    {
+        var physicalSize = Math.Ceiling(dip * scale);
+
+        if (!double.IsFinite(physicalSize) || physicalSize > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(parameterName, dip, null);
+        }
+
+        return Math.Max(1, (int)physicalSize);
+    }
+
+    private static void ThrowIfInvalidWorkArea(ScreenRect workArea)
+    {
+        if (workArea.Width <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(workArea),
+                "The work area width must be positive.");
+        }
+
+        if (workArea.Height <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(workArea),
+                "The work area height must be positive.");
+        }
+
+        _ = workArea.Right;
+        _ = workArea.Bottom;
     }
 }

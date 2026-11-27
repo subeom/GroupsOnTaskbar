@@ -4,6 +4,26 @@ namespace GroupsOnTaskbar.Tests;
 
 public sealed class WindowPlacementCalculatorTests
 {
+    public static TheoryData<TaskbarEdge, ScreenRect> NegativeMonitorEdgePlacements => new()
+    {
+        {
+            TaskbarEdge.Bottom,
+            new ScreenRect(-400, 1168, 400, 200)
+        },
+        {
+            TaskbarEdge.Top,
+            new ScreenRect(-400, 0, 400, 200)
+        },
+        {
+            TaskbarEdge.Left,
+            new ScreenRect(-2560, 1168, 400, 200)
+        },
+        {
+            TaskbarEdge.Right,
+            new ScreenRect(-400, 1168, 400, 200)
+        }
+    };
+
     [Fact]
     public void Calculate_WithBottomTaskbar_ReturnsPlacementAboveTaskbar()
     {
@@ -165,6 +185,141 @@ public sealed class WindowPlacementCalculatorTests
         Assert.Equal(windowHeight, placement.Height);
         Assert.Equal(workArea.Bottom - windowHeight - gap, placement.Y);
         AssertInside(workArea, placement);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_WithMixedDpiSecondaryMonitor_StaysInsidePhysicalWorkArea()
+    {
+        var monitor = new ScreenRect(-2560, 0, 2560, 1440);
+        var workArea = new ScreenRect(-2560, 0, 2560, 1368);
+
+        var result = WindowPlacementCalculator.CalculateEnvelope(
+            monitor,
+            workArea,
+            cursorX: -112,
+            cursorY: 1340,
+            visualWidthDip: 620,
+            visualHeightDip: 520,
+            scale: 1.5,
+            TaskbarEdge.Bottom);
+
+        Assert.Equal(new ScreenRect(-930, 588, 930, 780), result);
+        AssertInside(workArea, result);
+    }
+
+    [Theory]
+    [MemberData(nameof(NegativeMonitorEdgePlacements))]
+    public void CalculateEnvelope_OnNegativeCoordinateMonitor_PlacesAtKnownEdge(
+        TaskbarEdge edge,
+        ScreenRect expected)
+    {
+        var result = WindowPlacementCalculator.CalculateEnvelope(
+            new ScreenRect(-2560, 0, 2560, 1440),
+            new ScreenRect(-2560, 0, 2560, 1368),
+            cursorX: -112,
+            cursorY: 1340,
+            visualWidthDip: 200,
+            visualHeightDip: 100,
+            scale: 2,
+            edge);
+
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData(TaskbarEdge.Bottom, -2560, 1340, -2560, 1168)]
+    [InlineData(TaskbarEdge.Top, 0, 10, -400, 0)]
+    [InlineData(TaskbarEdge.Left, -10, -10, -2560, 0)]
+    [InlineData(TaskbarEdge.Right, -2550, 1368, -400, 1168)]
+    public void CalculateEnvelope_WhenCursorIsOutsideWorkArea_ClampsToWorkArea(
+        TaskbarEdge edge,
+        int cursorX,
+        int cursorY,
+        int expectedX,
+        int expectedY)
+    {
+        var workArea = new ScreenRect(-2560, 0, 2560, 1368);
+
+        var result = WindowPlacementCalculator.CalculateEnvelope(
+            new ScreenRect(-2560, 0, 2560, 1440),
+            workArea,
+            cursorX,
+            cursorY,
+            200,
+            100,
+            2,
+            edge);
+
+        Assert.Equal(expectedX, result.X);
+        Assert.Equal(expectedY, result.Y);
+        AssertInside(workArea, result);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_WithoutKnownEdge_InfersPhysicalEdge()
+    {
+        var result = WindowPlacementCalculator.CalculateEnvelope(
+            new ScreenRect(-2560, 0, 2560, 1440),
+            new ScreenRect(-2560, 0, 2560, 1368),
+            cursorX: -128,
+            cursorY: 1400,
+            visualWidthDip: 200,
+            visualHeightDip: 100,
+            scale: 1);
+
+        Assert.Equal(new ScreenRect(-228, 1268, 200, 100), result);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_CeilsPhysicalPixelsAtMixedDpi()
+    {
+        var result = WindowPlacementCalculator.CalculateEnvelope(
+            new ScreenRect(0, 0, 1000, 1000),
+            new ScreenRect(0, 0, 1000, 1000),
+            500,
+            500,
+            visualWidthDip: 200.1,
+            visualHeightDip: 100.1,
+            scale: 1.1,
+            TaskbarEdge.Bottom);
+
+        Assert.Equal(221, result.Width);
+        Assert.Equal(111, result.Height);
+    }
+
+    [Theory]
+    [InlineData(0, 100, 1)]
+    [InlineData(100, 0, 1)]
+    [InlineData(100, 100, 0)]
+    [InlineData(100, 100, -1)]
+    [InlineData(double.NaN, 100, 1)]
+    [InlineData(100, double.PositiveInfinity, 1)]
+    public void CalculateEnvelope_WithInvalidDimensionsOrScale_Throws(
+        double visualWidthDip,
+        double visualHeightDip,
+        double scale)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            WindowPlacementCalculator.CalculateEnvelope(
+                new ScreenRect(0, 0, 1000, 1000),
+                new ScreenRect(0, 0, 1000, 1000),
+                500,
+                500,
+                visualWidthDip,
+                visualHeightDip,
+                scale,
+                TaskbarEdge.Bottom));
+    }
+
+    [Fact]
+    public void ScreenRect_PhysicalEdges_DoNotWrapOnOverflow()
+    {
+        var rectangle = new ScreenRect(int.MaxValue, int.MaxValue, 1, 1);
+
+        Assert.Throws<OverflowException>(() =>
+            _ = rectangle.Right);
+        Assert.Throws<OverflowException>(() =>
+            _ = rectangle.Bottom);
     }
 
     private static void AssertInside(ScreenRect bounds, ScreenRect placement)
