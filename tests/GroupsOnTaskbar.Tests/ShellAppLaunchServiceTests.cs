@@ -1,66 +1,277 @@
 using System.ComponentModel;
 using GroupsOnTaskbar.Core.Launch;
+using GroupsOnTaskbar.Core.Models;
 
 namespace GroupsOnTaskbar.Tests;
 
 public sealed class ShellAppLaunchServiceTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void StartedReceiptFactory_WhenProcessIdIsNotPositive_Throws(int processId)
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => ShellExecutionReceipt.Started(processId));
+
+        Assert.Equal("processId", exception.ParamName);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void StartedReceiptConstructor_WhenProcessIdIsNotPositive_Throws(int? processId)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new ShellExecutionReceipt(
+                ShellExecutionStatus.Started,
+                processId));
+    }
+
+    [Theory]
+    [InlineData(ShellExecutionStatus.ActivatedExisting)]
+    [InlineData(ShellExecutionStatus.AcceptedUnconfirmed)]
+    [InlineData(ShellExecutionStatus.Rejected)]
+    public void ReceiptConstructor_WhenNonStartedStatusHasProcessId_Throws(
+        ShellExecutionStatus status)
+    {
+        Assert.Throws<ArgumentException>(
+            () => new ShellExecutionReceipt(status, 4242));
+    }
+
     [Fact]
-    public void Launch_WhenTargetPathIsRelative_ReturnsLaunchFailedWithoutInvokingExecutor()
+    public void ReceiptFactories_EncodeConfirmedAndUnconfirmedStatesWithoutProcessIds()
+    {
+        Assert.Equal(
+            new ShellExecutionReceipt(ShellExecutionStatus.ActivatedExisting),
+            ShellExecutionReceipt.ActivatedExisting());
+        Assert.Equal(
+            new ShellExecutionReceipt(ShellExecutionStatus.AcceptedUnconfirmed),
+            ShellExecutionReceipt.AcceptedUnconfirmed());
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenTargetPathIsRelative_ReturnsLaunchRejectedWithoutInvokingExecutor()
     {
         var shellExecutor = new RecordingShellExecutor();
         var service = new ShellAppLaunchService(shellExecutor, _ => true);
 
-        var result = service.Launch("Paint.exe");
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, "Paint.exe"),
+            CancellationToken.None);
 
-        Assert.Equal(new LaunchResult(
-            LaunchStatus.LaunchFailed,
-            "This shortcut is not a supported .exe or .lnk target."), result);
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.LaunchRejected,
+                userMessage: "This shortcut is not a supported .exe or .lnk target."),
+            result);
         Assert.Empty(shellExecutor.Calls);
     }
 
     [Fact]
-    public void Launch_WhenTargetExtensionIsUnsupported_ReturnsLaunchFailedWithoutInvokingExecutor()
+    public void Launch_WhenTargetPathIsAbsolute_ReturnsSameResultForLegacyStringCall()
     {
         var shellExecutor = new RecordingShellExecutor();
         var service = new ShellAppLaunchService(shellExecutor, _ => true);
-
-        var result = service.Launch(@"C:\Apps\Paint.cmd");
-
-        Assert.Equal(new LaunchResult(
-            LaunchStatus.LaunchFailed,
-            "This shortcut is not a supported .exe or .lnk target."), result);
-        Assert.Empty(shellExecutor.Calls);
-    }
-
-    [Fact]
-    public void Launch_WhenTargetFileDoesNotExist_ReturnsTargetMissing()
-    {
-        var shellExecutor = new RecordingShellExecutor();
-        var service = new ShellAppLaunchService(shellExecutor, _ => false);
 
         var result = service.Launch(@"C:\Apps\Paint.exe");
 
-        Assert.Equal(new LaunchResult(
-            LaunchStatus.TargetMissing,
-            "The shortcut target no longer exists."), result);
-        Assert.Empty(shellExecutor.Calls);
-    }
-
-    [Fact]
-    public void Launch_WhenShellExecutionSucceeds_ReturnsStarted()
-    {
-        var shellExecutor = new RecordingShellExecutor();
-        var service = new ShellAppLaunchService(shellExecutor, _ => true);
-
-        var result = service.Launch(@"C:\Apps\Paint.exe");
-
-        Assert.Equal(new LaunchResult(LaunchStatus.Started), result);
+        Assert.Equal(LaunchStatus.Started, result.Status);
+        Assert.Equal(4242, result.ProcessId);
         Assert.Equal([@"C:\Apps\Paint.exe"], shellExecutor.Calls);
     }
 
     [Fact]
-    public void Launch_WhenShellExecutionThrowsUnauthorizedAccessException_ReturnsAccessDenied()
+    public async Task LaunchAsync_WhenTargetExtensionIsUnsupported_ReturnsLaunchRejectedWithoutInvokingExecutor()
+    {
+        var shellExecutor = new RecordingShellExecutor();
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.cmd"),
+            CancellationToken.None);
+
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.LaunchRejected,
+                userMessage: "This shortcut is not a supported .exe or .lnk target."),
+            result);
+        Assert.Empty(shellExecutor.Calls);
+    }
+
+    [Theory]
+    [InlineData(WindowsTargetKind.PackagedApplication)]
+    [InlineData((WindowsTargetKind)99)]
+    public async Task LaunchAsync_WhenBindingKindIsUnsupported_ReturnsLaunchRejectedWithoutInvokingExecutor(
+        WindowsTargetKind kind)
+    {
+        var shellExecutor = new RecordingShellExecutor();
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(kind, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(LaunchStatus.LaunchRejected, result.Status);
+        Assert.Empty(shellExecutor.Calls);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenPathDoesNotMatchBindingKind_ReturnsLaunchRejected()
+    {
+        var shellExecutor = new RecordingShellExecutor();
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.ShellLink, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(LaunchStatus.LaunchRejected, result.Status);
+        Assert.Empty(shellExecutor.Calls);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenTargetFileDoesNotExist_ReturnsTargetMissing()
+    {
+        var shellExecutor = new RecordingShellExecutor();
+        var service = new ShellAppLaunchService(shellExecutor, _ => false);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.TargetMissing,
+                userMessage: "The shortcut target no longer exists."),
+            result);
+        Assert.Empty(shellExecutor.Calls);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_NormalizesBindingPathBeforeExistenceCheckAndExecution()
+    {
+        string? checkedPath = null;
+        var shellExecutor = new RecordingShellExecutor();
+        var service = new ShellAppLaunchService(
+            shellExecutor,
+            path =>
+            {
+                checkedPath = path;
+                return true;
+            });
+
+        await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Tools\..\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(@"C:\Apps\Paint.exe", checkedPath);
+        Assert.Equal([@"C:\Apps\Paint.exe"], shellExecutor.Calls);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenReceiptIsStarted_ReturnsProcessIdAndConfirmation()
+    {
+        var startedAt = DateTimeOffset.UtcNow;
+        var shellExecutor = new RecordingShellExecutor
+        {
+            Receipt = ShellExecutionReceipt.Started(321)
+        };
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(LaunchStatus.Started, result.Status);
+        Assert.Equal(321, result.ProcessId);
+        Assert.Null(result.NativeErrorCode);
+        Assert.Null(result.UserMessage);
+        Assert.NotNull(result.ConfirmedAtUtc);
+        Assert.InRange(result.ConfirmedAtUtc!.Value, startedAt, DateTimeOffset.UtcNow);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenReceiptActivatedExisting_ReturnsConfirmedResultWithoutProcessId()
+    {
+        var shellExecutor = new RecordingShellExecutor
+        {
+            Receipt = ShellExecutionReceipt.ActivatedExisting()
+        };
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(LaunchStatus.ActivatedExisting, result.Status);
+        Assert.Null(result.ProcessId);
+        Assert.NotNull(result.ConfirmedAtUtc);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenReceiptAcceptedUnconfirmed_ReturnsUnconfirmedResult()
+    {
+        var shellExecutor = new RecordingShellExecutor
+        {
+            Receipt = ShellExecutionReceipt.AcceptedUnconfirmed()
+        };
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(LaunchStatus.AcceptedUnconfirmed, result.Status);
+        Assert.Null(result.ProcessId);
+        Assert.Null(result.ConfirmedAtUtc);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenReceiptIsMissing_ReturnsUnconfirmed()
+    {
+        var shellExecutor = new RecordingShellExecutor
+        {
+            Receipt = null
+        };
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(LaunchStatus.Unconfirmed, result.Status);
+        Assert.Null(result.ProcessId);
+        Assert.Null(result.ConfirmedAtUtc);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenReceiptIsRejected_PreservesNativeErrorCode()
+    {
+        var shellExecutor = new RecordingShellExecutor
+        {
+            Receipt = new ShellExecutionReceipt(
+                ShellExecutionStatus.Rejected,
+                null,
+                87)
+        };
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.LaunchRejected,
+                87,
+                "Windows could not start this shortcut."),
+            result);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenShellExecutionThrowsUnauthorizedAccessException_ReturnsAccessDenied()
     {
         var shellExecutor = new RecordingShellExecutor
         {
@@ -68,16 +279,20 @@ public sealed class ShellAppLaunchServiceTests
         };
         var service = new ShellAppLaunchService(shellExecutor, _ => true);
 
-        var result = service.Launch(@"C:\Apps\Paint.exe");
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
 
-        Assert.Equal(new LaunchResult(
-            LaunchStatus.AccessDenied,
-            "Windows denied access to this shortcut."), result);
-        Assert.Equal([@"C:\Apps\Paint.exe"], shellExecutor.Calls);
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.AccessDenied,
+                5,
+                "Windows denied access to this shortcut."),
+            result);
     }
 
     [Fact]
-    public void Launch_WhenShellExecutionThrowsWin32ExceptionWithErrorCodeFive_ReturnsAccessDenied()
+    public async Task LaunchAsync_WhenShellExecutionThrowsWin32ExceptionWithErrorCodeFive_ReturnsAccessDenied()
     {
         var shellExecutor = new RecordingShellExecutor
         {
@@ -85,16 +300,41 @@ public sealed class ShellAppLaunchServiceTests
         };
         var service = new ShellAppLaunchService(shellExecutor, _ => true);
 
-        var result = service.Launch(@"C:\Apps\Paint.exe");
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
 
-        Assert.Equal(new LaunchResult(
-            LaunchStatus.AccessDenied,
-            "Windows denied access to this shortcut."), result);
-        Assert.Equal([@"C:\Apps\Paint.exe"], shellExecutor.Calls);
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.AccessDenied,
+                5,
+                "Windows denied access to this shortcut."),
+            result);
     }
 
     [Fact]
-    public void Launch_WhenShellExecutionThrowsOtherWin32Exception_ReturnsLaunchFailed()
+    public async Task LaunchAsync_WhenShellExecutionRequiresElevation_ReturnsElevationRequired()
+    {
+        var shellExecutor = new RecordingShellExecutor
+        {
+            ExceptionToThrow = new Win32Exception(740)
+        };
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
+
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
+
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.ElevationRequired,
+                740,
+                "Windows requires elevation to start this shortcut."),
+            result);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WhenShellExecutionThrowsOtherWin32Exception_ReturnsLaunchRejected()
     {
         var shellExecutor = new RecordingShellExecutor
         {
@@ -102,28 +342,44 @@ public sealed class ShellAppLaunchServiceTests
         };
         var service = new ShellAppLaunchService(shellExecutor, _ => true);
 
-        var result = service.Launch(@"C:\Apps\Paint.exe");
+        var result = await service.LaunchAsync(
+            Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+            CancellationToken.None);
 
-        Assert.Equal(new LaunchResult(
-            LaunchStatus.LaunchFailed,
-            "Windows could not start this shortcut."), result);
-        Assert.Equal([@"C:\Apps\Paint.exe"], shellExecutor.Calls);
+        Assert.Equal(
+            LaunchResultOf(
+                LaunchStatus.LaunchRejected,
+                2,
+                "Windows could not start this shortcut."),
+            result);
     }
 
-    private sealed class RecordingShellExecutor : IShellExecutor
+    [Fact]
+    public async Task LaunchAsync_WhenShellExecutionThrowsUnexpectedException_DoesNotReportSuccess()
     {
-        public List<string> Calls { get; } = [];
-
-        public Exception? ExceptionToThrow { get; init; }
-
-        public void Execute(string targetPath)
+        var shellExecutor = new RecordingShellExecutor
         {
-            Calls.Add(targetPath);
+            ExceptionToThrow = new InvalidOperationException("Unexpected.")
+        };
+        var service = new ShellAppLaunchService(shellExecutor, _ => true);
 
-            if (ExceptionToThrow is not null)
-            {
-                throw ExceptionToThrow;
-            }
-        }
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.LaunchAsync(
+                Binding(WindowsTargetKind.Executable, @"C:\Apps\Paint.exe"),
+                CancellationToken.None));
     }
+
+    private static WindowsTargetBinding Binding(WindowsTargetKind kind, string path)
+        => new(kind, path, null, null);
+
+    private static LaunchResult LaunchResultOf(
+        LaunchStatus status,
+        int? nativeErrorCode = null,
+        string? userMessage = null)
+        => new(
+            status,
+            ProcessId: null,
+            NativeErrorCode: nativeErrorCode,
+            UserMessage: userMessage,
+            ConfirmedAtUtc: null);
 }

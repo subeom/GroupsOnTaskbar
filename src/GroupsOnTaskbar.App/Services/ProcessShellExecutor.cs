@@ -5,12 +5,16 @@ namespace GroupsOnTaskbar.App.Services;
 
 public sealed class ProcessShellExecutor : IShellExecutor
 {
-    public void Execute(string targetPath)
+    public ShellExecutionReceipt Execute(string normalizedTargetPath)
     {
-        Process.Start(new ProcessStartInfo
+        using var process = Process.Start(new ProcessStartInfo
         {
-            FileName = targetPath,
+            FileName = normalizedTargetPath,
             UseShellExecute = true
         });
+
+        return process is null
+            ? ShellExecutionReceipt.AcceptedUnconfirmed()
+            : ShellExecutionReceipt.Started(process.Id);
     }
 }
