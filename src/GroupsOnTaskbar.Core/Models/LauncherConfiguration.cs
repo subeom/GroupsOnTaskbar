@@ -135,17 +135,12 @@ public sealed record AppShortcut(
         init
         {
             PlatformBindings = PlatformBindings.Windows is not null
-                ? PlatformBindings with
-                {
-                    Windows = PlatformBindings.Windows with
+                ? WindowsTargetPathPolicy.AreEqual(PlatformBindings.Windows.Path, value)
+                    ? PlatformBindings
+                    : PlatformBindings with
                     {
-                        Kind = GetWindowsTargetKind(value),
-                        Path = value,
-                        LastVerifiedResolvedPath = GetLastVerifiedResolvedPath(
-                            PlatformBindings.Windows,
-                            value)
+                        Windows = CreateWindowsTargetBinding(value)
                     }
-                }
                 : PlatformBindings.MacOs is not null
                     ? PlatformBindings with
                     {
@@ -171,23 +166,6 @@ public sealed record AppShortcut(
         => targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
             ? WindowsTargetKind.ShellLink
             : WindowsTargetKind.Executable;
-
-    private static string? GetLastVerifiedResolvedPath(
-        WindowsTargetBinding existing,
-        string targetPath)
-    {
-        if (GetWindowsTargetKind(targetPath) == WindowsTargetKind.Executable)
-        {
-            return targetPath;
-        }
-
-        return existing.Kind == WindowsTargetKind.ShellLink
-            && WindowsTargetPathPolicy.AreEqual(existing.Path, targetPath)
-            && existing.LastVerifiedResolvedPath is not null
-            && !WindowsTargetPathPolicy.AreEqual(existing.LastVerifiedResolvedPath, targetPath)
-                ? existing.LastVerifiedResolvedPath
-                : null;
-    }
 }
 
 public sealed record TargetPlatformBindings(
