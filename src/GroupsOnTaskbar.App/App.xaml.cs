@@ -272,17 +272,6 @@ public partial class App : Application
                     }
                 }
             };
-            var settingsPath = sourceChangedException?.SettingsPath
-                ?? (exception as CorruptConfigurationException)?.SettingsPath;
-            if (!string.IsNullOrWhiteSpace(settingsPath))
-            {
-                dialogContent.Children.Add(
-                    new TextBlock
-                    {
-                        Text = $"Path: {settingsPath}",
-                        TextWrapping = TextWrapping.WrapWholeWords
-                    });
-            }
 
             var dialog = new ContentDialog
             {
@@ -308,6 +297,8 @@ public partial class App : Application
 
     private async Task ShowStartupLoadFailureDialogAsync(Exception exception)
     {
+        ArgumentNullException.ThrowIfNull(exception);
+
         if (_mainWindow is null)
         {
             return;
@@ -336,7 +327,7 @@ public partial class App : Application
                         },
                         new TextBlock
                         {
-                            Text = exception.Message,
+                            Text = "The application log contains diagnostic details. Your saved settings were not replaced.",
                             TextWrapping = TextWrapping.WrapWholeWords
                         }
                     }

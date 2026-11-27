@@ -15,6 +15,6 @@ public sealed class ConfigurationSourceChangedException : IOException
     private static string CreateMessage(string settingsPath)
     {
         ArgumentNullException.ThrowIfNull(settingsPath);
-        return $"The configuration file '{settingsPath}' changed, went missing, or became unreadable after it was loaded, so no reset was performed.";
+        return $"The configuration file '{settingsPath}' changed after it was loaded, so no reset was performed.";
     }
 }

@@ -474,13 +474,12 @@ public sealed class JsonGroupStore : IGroupStore
                 _settingsPath,
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (IOException exception)
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
         {
-            throw new ConfigurationSourceChangedException(_settingsPath, exception);
-        }
-        catch (UnauthorizedAccessException exception)
-        {
-            throw new ConfigurationSourceChangedException(_settingsPath, exception);
+            throw new IOException(
+                "The settings file could not be verified before recovery. Your saved settings were not replaced.",
+                exception);
         }
 
         if (currentBytes.LongLength != originalBytes.LongLength
