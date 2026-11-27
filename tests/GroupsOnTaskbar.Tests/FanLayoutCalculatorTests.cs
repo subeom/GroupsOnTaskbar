@@ -166,9 +166,9 @@ public sealed class FanLayoutCalculatorTests
             edge,
             labelMode,
             availableWidthDip: 1280,
-            availableHeightDip: 1000);
+            availableHeightDip: 1700);
 
-        AssertViewportFit(result, labelMode, edge, itemCount, 1280, 1000);
+        AssertViewportFit(result, labelMode, edge, itemCount, 1280, 1700);
     }
 
     [Theory]
@@ -180,30 +180,67 @@ public sealed class FanLayoutCalculatorTests
     {
         foreach (var itemCount in new[] { 24, 32 })
         {
-            foreach (var availableHeightDip in new[] { 540d, 516d })
+            foreach (var availableHeightDip in new[] { 720d, 696d })
             {
+                if (itemCount == 32
+                    && labelMode is not LabelDisplayMode.Hidden)
+                {
+                    var exception = Assert.Throws<ArgumentException>(() =>
+                        FanLayoutCalculator.CalculateForViewport(
+                            itemCount,
+                            TaskbarEdge.Bottom,
+                            labelMode,
+                            availableWidthDip: 1232,
+                            availableHeightDip));
+
+                    Assert.Contains("forward-axis tier separation", exception.Message);
+                    continue;
+                }
+
                 var result = FanLayoutCalculator.CalculateForViewport(
                     itemCount,
                     TaskbarEdge.Bottom,
                     labelMode,
-                    availableWidthDip: 960,
+                    availableWidthDip: 1232,
                     availableHeightDip);
-
                 AssertViewportFit(
                     result,
                     labelMode,
                     TaskbarEdge.Bottom,
                     itemCount,
-                    960,
+                    1232,
                     availableHeightDip);
 
-                if (itemCount == 32
-                    && labelMode == LabelDisplayMode.Always
-                    && availableHeightDip == 516)
+                if (labelMode == LabelDisplayMode.Always
+                    && availableHeightDip == 696)
                 {
-                    Assert.True(result.Items.All(item => item.IconSizeDip < 58));
+                    Assert.All(
+                        result.Items,
+                        item => Assert.InRange(item.IconSizeDip, 44, 58));
                 }
             }
+        }
+    }
+
+    [Theory]
+    [InlineData(LabelDisplayMode.Hidden, 600)]
+    [InlineData(LabelDisplayMode.HoverOrFocus, 720)]
+    [InlineData(LabelDisplayMode.Always, 830)]
+    public void CalculateForViewport_WithSideEdgeFit_SeparatesTiersOnForwardAxis(
+        LabelDisplayMode labelMode,
+        double availableHeightDip)
+    {
+        foreach (var edge in new[] { TaskbarEdge.Left, TaskbarEdge.Right })
+        {
+            var result = FanLayoutCalculator.CalculateForViewport(
+                itemCount: 8,
+                edge,
+                labelMode,
+                availableWidthDip: 800,
+                availableHeightDip);
+
+            AssertViewportFit(result, labelMode, edge, 8, 800, availableHeightDip);
+            AssertUniformTierRadiiAndForwardSeparation(result, labelMode, edge);
         }
     }
 
@@ -245,8 +282,8 @@ public sealed class FanLayoutCalculatorTests
     [Fact]
     public void CalculateForViewport_EightItemBottomHover_FitsImmediatelyAboveCompactMinimum()
     {
-        const double availableWidthDip = 431.314452176;
-        const double availableHeightDip = 238.254167823;
+        const double availableWidthDip = 545.095231003972;
+        const double availableHeightDip = 297.165890624769;
 
         var result = FanLayoutCalculator.CalculateForViewport(
             8,
@@ -267,8 +304,8 @@ public sealed class FanLayoutCalculatorTests
     [Fact]
     public void CalculateForViewport_EightItemBottomHover_AroundCompactBoundary_UsesMonotonicGeometry()
     {
-        const double compactWidthDip = 431.313452176;
-        const double compactHeightDip = 238.253167823;
+        const double compactWidthDip = 545.094231003972;
+        const double compactHeightDip = 297.164890624769;
         double? previousWidth = null;
         double? previousHeight = null;
 
@@ -516,6 +553,63 @@ public sealed class FanLayoutCalculatorTests
                     $"Items {leftItem.Index} and {rightItem.Index} overlap by reserved bounds.");
             }
         }
+    }
+
+    private static void AssertUniformTierRadiiAndForwardSeparation(
+        FanLayoutResult result,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge)
+    {
+        const double tolerance = 1e-8;
+        var orderedItems = result.Items.OrderBy(item => item.Index).ToArray();
+
+        foreach (var tier in orderedItems.GroupBy(item => item.Tier))
+        {
+            var radius = tier.First().RadiusDip;
+
+            Assert.All(
+                tier,
+                item => Assert.InRange(
+                    Math.Abs(item.RadiusDip - radius),
+                    0,
+                    tolerance));
+        }
+
+        var (footprintWidth, footprintHeight) = GetReservedFootprint(
+            orderedItems[0].IconSizeDip,
+            labelMode);
+        var forwardFootprint = edge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? footprintWidth
+            : footprintHeight;
+
+        foreach (var currentItem in orderedItems)
+        {
+            foreach (var previousItem in orderedItems.Where(
+                         item => item.Tier < currentItem.Tier))
+            {
+                var separation =
+                    GetForwardCoordinate(currentItem, edge) -
+                    GetForwardCoordinate(previousItem, edge);
+
+                Assert.True(
+                    separation + tolerance >= forwardFootprint,
+                    $"Items {currentItem.Index} and {previousItem.Index} were only " +
+                    $"{separation:0.000000000000} DIP apart on the forward axis; " +
+                    $"the required footprint was {forwardFootprint:0.000000000000} DIP.");
+            }
+        }
+    }
+
+    private static double GetForwardCoordinate(FanItemPlacement item, TaskbarEdge edge)
+    {
+        return edge switch
+        {
+            TaskbarEdge.Bottom => -item.YDip,
+            TaskbarEdge.Top => item.YDip,
+            TaskbarEdge.Left => item.XDip,
+            TaskbarEdge.Right => -item.XDip,
+            _ => throw new ArgumentOutOfRangeException(nameof(edge), edge, null)
+        };
     }
 
     private static (double Width, double Height) GetReservedFootprint(

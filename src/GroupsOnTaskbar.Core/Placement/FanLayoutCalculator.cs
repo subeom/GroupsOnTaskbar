@@ -167,12 +167,10 @@ public static class FanLayoutCalculator
         var items = new List<FanItemPlacement>(itemCount);
         var baseRadius = BaseRadiusDip * geometryScale;
         var tierStep = OuterTierStepDip * geometryScale;
-        var previousRadius = 0.0;
-        var tierSeparation =
-            Math.Sqrt(
-                (footprint.WidthDip * footprint.WidthDip) +
-                (footprint.HeightDip * footprint.HeightDip)) +
-            CollisionClearanceDip;
+        var maximumPreviousForwardExtent = 0.0;
+        var forwardFootprintSize = edge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? footprint.WidthDip
+            : footprint.HeightDip;
 
         foreach (var tier in PartitionItems(itemCount))
         {
@@ -181,7 +179,16 @@ public static class FanLayoutCalculator
 
             if (tier.Tier > 0)
             {
-                radius = Math.Max(radius, previousRadius + tierSeparation);
+                var minimumCurrentForwardExtent =
+                    maximumPreviousForwardExtent +
+                    forwardFootprintSize +
+                    CollisionClearanceDip;
+                var minimumForwardCoefficient = angles.Min(
+                    angle => Math.Cos(DegreesToRadians(angle)));
+
+                radius = Math.Max(
+                    radius,
+                    minimumCurrentForwardExtent / minimumForwardCoefficient);
             }
 
             radius = MinimumAabbSeparatedTierRadius(
@@ -205,7 +212,10 @@ public static class FanLayoutCalculator
                     y));
             }
 
-            previousRadius = radius;
+            maximumPreviousForwardExtent = Math.Max(
+                maximumPreviousForwardExtent,
+                angles.Max(
+                    angle => radius * Math.Cos(DegreesToRadians(angle))));
         }
 
         items.Sort((left, right) => left.Index.CompareTo(right.Index));
@@ -645,7 +655,7 @@ public static class FanLayoutCalculator
             $"{labelMode} labels. The minimum layout requires at least " +
             $"{minimumLayout.VisualWidthDip:0.000000} x " +
             $"{minimumLayout.VisualHeightDip:0.000000} DIP while preserving its " +
-            "tier partition, angles, uniform tier radii, diagonal tier separation, " +
+            "tier partition, angles, uniform tier radii, forward-axis tier separation, " +
             "and non-overlapping reserved footprints.");
     }
 

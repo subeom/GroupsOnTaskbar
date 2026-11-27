@@ -427,12 +427,31 @@ public sealed class WindowPlacementCalculatorTests
         {
             foreach (var labelMode in Enum.GetValues<LabelDisplayMode>())
             {
+                var availableWidthDip = monitorWidth / scale;
+                var availableHeightDip = monitorHeight / scale;
+
+                if (!MinimumForwardAxisLayoutFits(
+                        itemCount,
+                        labelMode,
+                        edge,
+                        availableWidthDip,
+                        availableHeightDip))
+                {
+                    AssertForwardAxisViewportMinimumIsReported(
+                        itemCount,
+                        labelMode,
+                        edge,
+                        availableWidthDip,
+                        availableHeightDip);
+                    continue;
+                }
+
                 var fan = FanLayoutCalculator.CalculateForViewport(
                     itemCount,
                     edge,
                     labelMode,
-                    monitorWidth / scale,
-                    monitorHeight / scale);
+                    availableWidthDip,
+                    availableHeightDip);
                 var placement = WindowPlacementCalculator.CalculateEnvelope(
                     monitor,
                     monitor,
@@ -467,14 +486,14 @@ public sealed class WindowPlacementCalculatorTests
         var monitor = new ScreenRect(0, 0, monitorWidth, monitorHeight);
         var workArea = CreateReservedWorkArea(monitor, edge);
 
-        if (!MinimumAnnularSideLayoutFits(
+        if (!MinimumForwardAxisLayoutFits(
                 itemCount,
                 labelMode,
                 edge,
                 workArea.Width / scale,
                 workArea.Height / scale))
         {
-            AssertAnnularViewportMinimumIsReported(
+            AssertForwardAxisViewportMinimumIsReported(
                 itemCount,
                 labelMode,
                 edge,
@@ -494,7 +513,7 @@ public sealed class WindowPlacementCalculatorTests
 
     [Theory]
     [MemberData(nameof(StrictAnnularSideViewportCases))]
-    public void CalculateEnvelope_WithFittedFan_RequiresStrictAnnularSideGeometryOrExactMinimum(
+    public void CalculateEnvelope_WithFittedFan_UsesForwardTierGeometryOrReportsExactMinimum(
         LabelDisplayMode labelMode,
         TaskbarEdge edge,
         int monitorWidth,
@@ -517,7 +536,7 @@ public sealed class WindowPlacementCalculatorTests
         if (availableWidthDip < minimumWidthDip
             || availableHeightDip < minimumHeightDip)
         {
-            AssertAnnularViewportMinimumIsReported(
+            AssertForwardAxisViewportMinimumIsReported(
                 itemCount: 32,
                 labelMode,
                 edge,
@@ -563,14 +582,14 @@ public sealed class WindowPlacementCalculatorTests
         var monitor = new ScreenRect(0, 0, 1920, 1080);
         var workArea = new ScreenRect(0, 0, 1920, 1032);
 
-        if (!MinimumAnnularSideLayoutFits(
+        if (!MinimumForwardAxisLayoutFits(
                 itemCount: 32,
                 labelMode,
                 edge,
                 workArea.Width / scale,
                 workArea.Height / scale))
         {
-            AssertAnnularViewportMinimumIsReported(
+            AssertForwardAxisViewportMinimumIsReported(
                 itemCount: 32,
                 labelMode,
                 edge,
@@ -601,6 +620,22 @@ public sealed class WindowPlacementCalculatorTests
 
         foreach (var itemCount in new[] { 24, 32 })
         {
+            if (!MinimumForwardAxisLayoutFits(
+                    itemCount,
+                    labelMode,
+                    TaskbarEdge.Bottom,
+                    workArea.Width / scale,
+                    workArea.Height / scale))
+            {
+                AssertForwardAxisViewportMinimumIsReported(
+                    itemCount,
+                    labelMode,
+                    TaskbarEdge.Bottom,
+                    workArea.Width / scale,
+                    workArea.Height / scale);
+                continue;
+            }
+
             var fan = FanLayoutCalculator.CalculateForViewport(
                 itemCount,
                 TaskbarEdge.Bottom,
@@ -818,62 +853,54 @@ public sealed class WindowPlacementCalculatorTests
 
         AssertNoReservedFootprintOverlap(fan, labelMode);
 
-        var minimumAdjacentTierDistance = double.PositiveInfinity;
-
-        for (var tier = fan.Items.Min(item => item.Tier);
-             tier < fan.Items.Max(item => item.Tier);
-             tier++)
-        {
-            var innerTier = fan.Items.Where(item => item.Tier == tier);
-            var outerTier = fan.Items.Where(item => item.Tier == tier + 1);
-
-            foreach (var innerItem in innerTier)
-            {
-                foreach (var outerItem in outerTier)
-                {
-                    minimumAdjacentTierDistance = Math.Min(
-                        minimumAdjacentTierDistance,
-                        Math.Sqrt(
-                            Math.Pow(outerItem.XDip - innerItem.XDip, 2) +
-                            Math.Pow(outerItem.YDip - innerItem.YDip, 2)));
-                }
-            }
-        }
-
         var (footprintWidth, footprintHeight) = GetReservedFootprint(
             fan.Items[0].IconSizeDip,
             labelMode);
-        var minimumSeparation = Math.Sqrt(
-            (footprintWidth * footprintWidth) +
-            (footprintHeight * footprintHeight));
+        var forwardFootprint = edge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? footprintWidth
+            : footprintHeight;
 
-        Assert.True(
-            minimumAdjacentTierDistance + tolerance >= minimumSeparation,
-            $"Minimum adjacent-tier distance was " +
-            $"{minimumAdjacentTierDistance:0.000000000000}; required at least " +
-            $"{minimumSeparation:0.000000000000} DIP.");
+        foreach (var currentItem in fan.Items)
+        {
+            foreach (var previousItem in fan.Items.Where(
+                         item => item.Tier < currentItem.Tier))
+            {
+                var separation =
+                    GetForwardCoordinate(currentItem, edge) -
+                    GetForwardCoordinate(previousItem, edge);
+
+                Assert.True(
+                    separation + tolerance >= forwardFootprint,
+                    $"Items {currentItem.Index} and {previousItem.Index} were only " +
+                    $"{separation:0.000000000000} DIP apart on the forward axis; " +
+                    $"the required footprint was {forwardFootprint:0.000000000000} DIP.");
+            }
+        }
     }
 
-    private static bool MinimumAnnularSideLayoutFits(
+    private static bool MinimumForwardAxisLayoutFits(
         int itemCount,
         LabelDisplayMode labelMode,
         TaskbarEdge edge,
         double availableWidthDip,
         double availableHeightDip)
     {
-        if (edge is not (TaskbarEdge.Left or TaskbarEdge.Right))
+        var nominal = FanLayoutCalculator.Calculate(itemCount, edge, labelMode);
+
+        if (nominal.VisualWidthDip <= availableWidthDip
+            && nominal.VisualHeightDip <= availableHeightDip)
         {
             return true;
         }
 
         var (minimumWidthDip, minimumHeightDip) =
-            GetMinimumAnnularSideDimensions(itemCount, labelMode);
+            GetMinimumForwardAxisDimensions(itemCount, labelMode, edge);
 
         return availableWidthDip >= minimumWidthDip
             && availableHeightDip >= minimumHeightDip;
     }
 
-    private static void AssertAnnularViewportMinimumIsReported(
+    private static void AssertForwardAxisViewportMinimumIsReported(
         int itemCount,
         LabelDisplayMode labelMode,
         TaskbarEdge edge,
@@ -881,7 +908,7 @@ public sealed class WindowPlacementCalculatorTests
         double availableHeightDip)
     {
         var (minimumWidthDip, minimumHeightDip) =
-            GetMinimumAnnularSideDimensions(itemCount, labelMode);
+            GetMinimumForwardAxisDimensions(itemCount, labelMode, edge);
         var exception = Assert.Throws<ArgumentException>(() =>
             FanLayoutCalculator.CalculateForViewport(
                 itemCount,
@@ -894,6 +921,16 @@ public sealed class WindowPlacementCalculatorTests
             $"at least {minimumWidthDip:0.000000} x {minimumHeightDip:0.000000} DIP",
             exception.Message,
             StringComparison.Ordinal);
+    }
+
+    private static (double Width, double Height) GetMinimumForwardAxisDimensions(
+        int itemCount,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge)
+    {
+        return edge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? GetMinimumAnnularSideDimensions(itemCount, labelMode)
+            : GetMinimumHorizontalSideDimensions(itemCount, labelMode);
     }
 
     private static (double Width, double Height) GetMinimumAnnularSideDimensions(
@@ -911,22 +948,68 @@ public sealed class WindowPlacementCalculatorTests
             (7, LabelDisplayMode.Hidden) => (258.375693044526, 354.920242227275),
             (7, LabelDisplayMode.HoverOrFocus) => (338.512308514953, 478.163966429821),
             (7, LabelDisplayMode.Always) => (371.993018050880, 538.969901376021),
-            (8, LabelDisplayMode.Hidden) => (229.164890524769, 414.393096675051),
-            (8, LabelDisplayMode.HoverOrFocus) => (298.679396012152, 544.747019637003),
-            (8, LabelDisplayMode.Always) => (363.832667384312, 670.703621346947),
-            (16, LabelDisplayMode.Hidden) => (291.550954923083, 500.843882221264),
-            (16, LabelDisplayMode.HoverOrFocus) => (373.365602663778, 648.118160683395),
-            (16, LabelDisplayMode.Always) => (452.034181778953, 792.710630148744),
-            (24, LabelDisplayMode.Hidden) => (369.482132672732, 522.215288499411),
-            (24, LabelDisplayMode.HoverOrFocus) => (448.300032826313, 648.118160683395),
-            (24, LabelDisplayMode.Always) => (547.602059141980, 802.583888449746),
-            (32, LabelDisplayMode.Hidden) => (430.543783480420, 608.666074045624),
-            (32, LabelDisplayMode.HoverOrFocus) => (521.279609847916, 751.489301729786),
-            (32, LabelDisplayMode.Always) => (633.678129847885, 924.590897251544),
+            (8, LabelDisplayMode.Hidden) => (273.164890624769, 514.192190210146),
+            (8, LabelDisplayMode.HoverOrFocus) => (342.679396112153, 664.450945481007),
+            (8, LabelDisplayMode.Always) => (407.832667484312, 806.286511093114),
+            (16, LabelDisplayMode.Hidden) => (406.952333051287, 772.586252933018),
+            (16, LabelDisplayMode.HoverOrFocus) => (503.007916314876, 974.105849963406),
+            (16, LabelDisplayMode.Always) => (593.037118699398, 1163.986230258541),
+            (24, LabelDisplayMode.Hidden) => (549.038074059310, 772.586252933018),
+            (24, LabelDisplayMode.HoverOrFocus) => (682.085234562953, 974.105849963406),
+            (24, LabelDisplayMode.Always) => (806.785219016735, 1163.986230258541),
+            (32, LabelDisplayMode.Hidden) => (804.955120705677, 1131.988075612364),
+            (32, LabelDisplayMode.HoverOrFocus) => (988.800528425095, 1404.952374449010),
+            (32, LabelDisplayMode.Always) => (1161.111755494710, 1661.795124860278),
             _ => throw new ArgumentOutOfRangeException(
                 nameof(itemCount),
                 (itemCount, labelMode),
                 "No minimum annular side dimensions are defined for this case.")
+        };
+    }
+
+    private static (double Width, double Height) GetMinimumHorizontalSideDimensions(
+        int itemCount,
+        LabelDisplayMode labelMode)
+    {
+        return (itemCount, labelMode) switch
+        {
+            (1, LabelDisplayMode.Hidden) => (60, 38),
+            (1, LabelDisplayMode.HoverOrFocus) => (60, 46),
+            (1, LabelDisplayMode.Always) => (60, 54),
+            (2, LabelDisplayMode.Hidden) => (104.000000100000, 62.433475381773),
+            (2, LabelDisplayMode.HoverOrFocus) => (104.000000100000, 70.433475381773),
+            (2, LabelDisplayMode.Always) => (104.000000100000, 78.433475381773),
+            (7, LabelDisplayMode.Hidden) => (354.920242227275, 258.375693044526),
+            (7, LabelDisplayMode.HoverOrFocus) => (354.920242227275, 266.375693044526),
+            (7, LabelDisplayMode.Always) => (354.920242227275, 274.375693044526),
+            (8, LabelDisplayMode.Hidden) => (514.192190210146, 273.164890624769),
+            (8, LabelDisplayMode.HoverOrFocus) => (545.094231003972, 297.164890624769),
+            (8, LabelDisplayMode.Always) => (575.996271797799, 321.164890624769),
+            (16, LabelDisplayMode.Hidden) => (772.586252933018, 406.952333051287),
+            (16, LabelDisplayMode.HoverOrFocus) => (846.188929107541, 453.061234228702),
+            (16, LabelDisplayMode.Always) => (919.791605282065, 499.170135406117),
+            (24, LabelDisplayMode.Hidden) => (772.586252933018, 549.038074059310),
+            (24, LabelDisplayMode.HoverOrFocus) => (846.188929107541, 609.822940063980),
+            (24, LabelDisplayMode.Always) => (919.791605282065, 670.607806068651),
+            (32, LabelDisplayMode.Hidden) => (1131.988075612364, 804.955120705677),
+            (32, LabelDisplayMode.HoverOrFocus) => (1264.837621567002, 908.002483518114),
+            (32, LabelDisplayMode.Always) => (1397.687167521639, 1011.049846330550),
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(itemCount),
+                (itemCount, labelMode),
+                "No minimum horizontal-side dimensions are defined for this case.")
+        };
+    }
+
+    private static double GetForwardCoordinate(FanItemPlacement item, TaskbarEdge edge)
+    {
+        return edge switch
+        {
+            TaskbarEdge.Bottom => -item.YDip,
+            TaskbarEdge.Top => item.YDip,
+            TaskbarEdge.Left => item.XDip,
+            TaskbarEdge.Right => -item.XDip,
+            _ => throw new ArgumentOutOfRangeException(nameof(edge), edge, null)
         };
     }
 }
