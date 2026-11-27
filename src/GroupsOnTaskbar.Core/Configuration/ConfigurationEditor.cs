@@ -121,12 +121,19 @@ public sealed class ConfigurationEditor
         var groupIndex = FindGroupIndex(groupId);
         var shortcutIndex = FindShortcutIndex(_groups[groupIndex], shortcutId);
         var existingBinding = _groups[groupIndex].Shortcuts[shortcutIndex].PlatformBindings.Windows!;
-        var kind = GetWindowsTargetKind(targetPath);
+        var preservesPackagedIdentity =
+            existingBinding.Kind == WindowsTargetKind.PackagedApplication
+            && WindowsTargetPathPolicy.AreEqual(existingBinding.Path, targetPath);
+        var kind = preservesPackagedIdentity
+            ? existingBinding.Kind
+            : GetWindowsTargetKind(targetPath);
         var binding = existingBinding with
         {
             Kind = kind,
             Path = targetPath,
-            LastVerifiedResolvedPath = GetLastVerifiedResolvedPath(existingBinding, targetPath, kind)
+            LastVerifiedResolvedPath = preservesPackagedIdentity
+                ? existingBinding.LastVerifiedResolvedPath
+                : GetLastVerifiedResolvedPath(existingBinding, targetPath, kind)
         };
 
         UpdateShortcutCore(

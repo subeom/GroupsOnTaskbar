@@ -176,11 +176,14 @@ public sealed class ConfigurationEditorTests
             "Editor link",
             @"C:\Links\Folder\..\Editor.lnk");
 
-        var binding = editor.Snapshot.Groups[0].Shortcuts[0].PlatformBindings.Windows;
+        var shortcut = editor.Snapshot.Groups[0].Shortcuts[0];
+        var binding = shortcut.PlatformBindings.Windows;
+        Assert.Equal(shortcutId, shortcut.Id);
         Assert.NotNull(binding);
         Assert.Equal(WindowsTargetKind.ShellLink, binding.Kind);
         Assert.Equal(@"C:\Links\Editor.lnk", binding.Path);
         Assert.Null(binding.LastVerifiedResolvedPath);
+        AssertValid(editor);
     }
 
     [Fact]
@@ -207,11 +210,14 @@ public sealed class ConfigurationEditorTests
             "Editor",
             @"C:\Apps\Folder\..\Editor.exe");
 
-        var binding = editor.Snapshot.Groups[0].Shortcuts[0].PlatformBindings.Windows;
+        var shortcut = editor.Snapshot.Groups[0].Shortcuts[0];
+        var binding = shortcut.PlatformBindings.Windows;
+        Assert.Equal(shortcutId, shortcut.Id);
         Assert.NotNull(binding);
         Assert.Equal(WindowsTargetKind.Executable, binding.Kind);
         Assert.Equal(@"C:\Apps\Editor.exe", binding.Path);
         Assert.Equal(@"C:\Apps\Editor.exe", binding.LastVerifiedResolvedPath);
+        AssertValid(editor);
     }
 
     [Fact]
@@ -246,6 +252,59 @@ public sealed class ConfigurationEditorTests
         Assert.Equal(resolvedPath, binding.LastVerifiedResolvedPath);
         Assert.Equal("Contoso.Editor!Editor", binding.AppUserModelId);
         Assert.Equal("Contoso.Editor_123", binding.PackageFamilyName);
+    }
+
+    [Fact]
+    public void UpdateShortcut_WhenPackagedPathIsUnchanged_PreservesBindingAndV2Metadata()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var path = @"C:\Program Files\WindowsApps\Contoso.App\App.exe";
+        var resolvedPath = @"C:\Program Files\WindowsApps\Contoso.App_1.0\App.exe";
+        var binding = new WindowsTargetBinding(
+            WindowsTargetKind.PackagedApplication,
+            path,
+            resolvedPath,
+            "Contoso.App_123!App",
+            "Contoso.App_123");
+        var featureVersion = FeatureContractVersion.Create("entry.independent", 3, 2);
+        var group = new AppGroup(
+            groupId,
+            "Packaged apps",
+            0,
+            "Taskbar Group-packaged.lnk",
+            [
+                new AppShortcut(
+                    shortcutId,
+                    "Packaged app",
+                    0,
+                    new TargetPlatformBindings(binding, null))
+            ],
+            new GroupIconAppearance("blue"));
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [group],
+            LabelDisplayMode.Hidden,
+            false,
+            [featureVersion]);
+        var editor = new ConfigurationEditor(configuration, _ => true);
+
+        editor.UpdateShortcut(groupId, shortcutId, "Renamed packaged app", path);
+
+        var snapshot = editor.Snapshot;
+        var updatedGroup = Assert.Single(snapshot.Groups);
+        var shortcut = Assert.Single(updatedGroup.Shortcuts);
+        Assert.Equal(groupId, updatedGroup.Id);
+        Assert.Equal(shortcutId, shortcut.Id);
+        Assert.Equal("Renamed packaged app", shortcut.DisplayName);
+        Assert.Equal(binding, shortcut.PlatformBindings.Windows);
+        Assert.Equal(group.EntryFileName, updatedGroup.EntryFileName);
+        Assert.Equal(group.Icon, updatedGroup.Icon);
+        Assert.Equal(LabelDisplayMode.Hidden, snapshot.LabelDisplayMode);
+        Assert.False(snapshot.ShowAttentionBadge);
+        Assert.Equal([featureVersion], snapshot.FeatureContractVersions);
+        Assert.Equal(LauncherConfiguration.CurrentSchemaVersion, snapshot.SchemaVersion);
+        AssertValid(editor);
     }
 
     [Fact]
