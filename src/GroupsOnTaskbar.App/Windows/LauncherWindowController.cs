@@ -1,5 +1,6 @@
 using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.Core.Launch;
+using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Placement;
 using GroupsOnTaskbar_App;
 using Microsoft.UI.Windowing;
@@ -124,13 +125,24 @@ public sealed class LauncherWindowController
         }
     }
 
-    private void OnShortcutInvoked(object? sender, ShortcutInvokedEventArgs e)
+    private async void OnShortcutInvoked(object? sender, ShortcutInvokedEventArgs e)
     {
-        var result = _appLaunchService.Launch(e.Shortcut.TargetPath);
-        if (result.Status == LaunchStatus.Started)
+        var binding = CreateWindowsTargetBinding(e.Shortcut.TargetPath);
+        var result = await _appLaunchService.LaunchAsync(binding);
+        if (result.Status is LaunchStatus.Started or LaunchStatus.ActivatedExisting)
         {
             _window.ClearStatus();
             Hide();
+            return;
+        }
+
+        if (result.Status == LaunchStatus.AcceptedUnconfirmed)
+        {
+            _window.ShowStatus(
+                "Launch not confirmed",
+                result.UserMessage
+                    ?? "Windows accepted the launch request, but its result could not be confirmed.",
+                InfoBarSeverity.Informational);
             return;
         }
 
@@ -169,6 +181,15 @@ public sealed class LauncherWindowController
 
     private static InfoBarSeverity MapSeverity(LaunchStatus status)
         => status == LaunchStatus.TargetMissing ? InfoBarSeverity.Warning : InfoBarSeverity.Error;
+
+    private static WindowsTargetBinding CreateWindowsTargetBinding(string targetPath)
+    {
+        var kind = targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            ? WindowsTargetKind.ShellLink
+            : WindowsTargetKind.Executable;
+
+        return new WindowsTargetBinding(kind, targetPath, null, null);
+    }
 
     private static ScreenRect ToScreenRect(RectInt32 rect)
         => new(rect.X, rect.Y, rect.Width, rect.Height);

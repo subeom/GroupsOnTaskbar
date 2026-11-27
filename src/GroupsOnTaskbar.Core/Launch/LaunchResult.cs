@@ -14,12 +14,12 @@ public enum LaunchStatus
 
 public sealed record LaunchResult(
     LaunchStatus Status,
-    int? ProcessId,
-    int? NativeErrorCode,
-    string? UserMessage,
-    DateTimeOffset? ConfirmedAtUtc)
+    int? ProcessId = null,
+    int? NativeErrorCode = null,
+    string? UserMessage = null,
+    DateTimeOffset? ConfirmedAtUtc = null)
 {
-    public LaunchResult(LaunchStatus status, string? userMessage = null)
+    public LaunchResult(LaunchStatus status, string? userMessage)
         : this(status, null, null, userMessage, null)
     {
     }

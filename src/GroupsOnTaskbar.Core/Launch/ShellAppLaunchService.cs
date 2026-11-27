@@ -75,7 +75,7 @@ public sealed class ShellAppLaunchService(
 
     public Task<LaunchResult> LaunchAsync(
         WindowsTargetBinding binding,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(Launch(binding));
