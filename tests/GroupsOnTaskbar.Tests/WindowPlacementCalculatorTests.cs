@@ -28,6 +28,76 @@ public sealed class WindowPlacementCalculatorTests
         }
     }
 
+    public static TheoryData<
+        int,
+        LabelDisplayMode,
+        TaskbarEdge,
+        int,
+        int,
+        double> ViewportFitMatrixCases
+    {
+        get
+        {
+            var data = new TheoryData<
+                int,
+                LabelDisplayMode,
+                TaskbarEdge,
+                int,
+                int,
+                double>();
+            var itemCounts = new[] { 1, 2, 7, 8, 16, 24, 32 };
+            var monitorSizes = new[]
+            {
+                (Width: 1920, Height: 1080),
+                (Width: 2560, Height: 1440)
+            };
+            var scales = new[] { 1d, 1.5d, 2d };
+
+            foreach (var monitorSize in monitorSizes)
+            {
+                foreach (var scale in scales)
+                {
+                    foreach (var edge in Enum.GetValues<TaskbarEdge>())
+                    {
+                        foreach (var labelMode in Enum.GetValues<LabelDisplayMode>())
+                        {
+                            foreach (var itemCount in itemCounts)
+                            {
+                                data.Add(
+                                    itemCount,
+                                    labelMode,
+                                    edge,
+                                    monitorSize.Width,
+                                    monitorSize.Height,
+                                    scale);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return data;
+        }
+    }
+
+    public static TheoryData<LabelDisplayMode, TaskbarEdge> Reserved1032Cases
+    {
+        get
+        {
+            var data = new TheoryData<LabelDisplayMode, TaskbarEdge>();
+
+            foreach (var labelMode in Enum.GetValues<LabelDisplayMode>())
+            {
+                foreach (var edge in Enum.GetValues<TaskbarEdge>())
+                {
+                    data.Add(labelMode, edge);
+                }
+            }
+
+            return data;
+        }
+    }
+
     public static TheoryData<TaskbarEdge, ScreenRect> NegativeMonitorEdgePlacements => new()
     {
         {
@@ -354,6 +424,69 @@ public sealed class WindowPlacementCalculatorTests
     }
 
     [Theory]
+    [MemberData(nameof(ViewportFitMatrixCases))]
+    public void CalculateEnvelope_WithFittedFan_FitsCompleteViewportMatrix(
+        int itemCount,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge,
+        int monitorWidth,
+        int monitorHeight,
+        double scale)
+    {
+        var monitor = new ScreenRect(0, 0, monitorWidth, monitorHeight);
+        var workArea = CreateReservedWorkArea(monitor, edge);
+
+        AssertFittedFanAndEnvelopeStayInside(
+            monitor,
+            workArea,
+            itemCount,
+            labelMode,
+            edge,
+            scale);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_WithFittedFan_Fits2560x1440At2xLeftHover32Within1232x720Dip()
+    {
+        const double scale = 2;
+        var monitor = new ScreenRect(0, 0, 2560, 1440);
+        var workArea = new ScreenRect(96, 0, 2464, 1440);
+
+        Assert.Equal(1232, workArea.Width / scale);
+        Assert.Equal(720, workArea.Height / scale);
+        var fan = AssertFittedFanAndEnvelopeStayInside(
+            monitor,
+            workArea,
+            itemCount: 32,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Left,
+            scale);
+
+        Assert.True(
+            GetMinimumEuclideanChord(fan) < 98,
+            "The constrained fit should rely on separated 2D footprints rather than the nominal 98-DIP chord.");
+    }
+
+    [Theory]
+    [MemberData(nameof(Reserved1032Cases))]
+    public void CalculateEnvelope_WithFittedFan_Fits1920x1080At2xReserved1032ForEveryEdgeAndLabelMode(
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge)
+    {
+        const double scale = 2;
+        var monitor = new ScreenRect(0, 0, 1920, 1080);
+        var workArea = new ScreenRect(0, 0, 1920, 1032);
+
+        AssertFittedFanAndEnvelopeStayInside(
+            monitor,
+            workArea,
+            itemCount: 32,
+            labelMode,
+            edge,
+            scale);
+    }
+
+    [Theory]
     [InlineData(LabelDisplayMode.Hidden)]
     [InlineData(LabelDisplayMode.HoverOrFocus)]
     [InlineData(LabelDisplayMode.Always)]
@@ -427,5 +560,135 @@ public sealed class WindowPlacementCalculatorTests
         Assert.InRange(placement.Y, bounds.Y, bounds.Bottom - placement.Height);
         Assert.True(placement.Right <= bounds.Right, "Placement should not overflow the work-area right edge.");
         Assert.True(placement.Bottom <= bounds.Bottom, "Placement should not overflow the work-area bottom edge.");
+    }
+
+    private static ScreenRect CreateReservedWorkArea(ScreenRect monitor, TaskbarEdge edge)
+    {
+        const int bottomOrTopReservationPhysical = 48;
+        const int leftOrRightReservationPhysical = 72;
+
+        return edge switch
+        {
+            TaskbarEdge.Bottom => new ScreenRect(
+                monitor.X,
+                monitor.Y,
+                monitor.Width,
+                monitor.Height - bottomOrTopReservationPhysical),
+            TaskbarEdge.Top => new ScreenRect(
+                monitor.X,
+                monitor.Y + bottomOrTopReservationPhysical,
+                monitor.Width,
+                monitor.Height - bottomOrTopReservationPhysical),
+            TaskbarEdge.Left => new ScreenRect(
+                monitor.X + leftOrRightReservationPhysical,
+                monitor.Y,
+                monitor.Width - leftOrRightReservationPhysical,
+                monitor.Height),
+            TaskbarEdge.Right => new ScreenRect(
+                monitor.X,
+                monitor.Y,
+                monitor.Width - leftOrRightReservationPhysical,
+                monitor.Height),
+            _ => throw new ArgumentOutOfRangeException(nameof(edge), edge, null)
+        };
+    }
+
+    private static FanLayoutResult AssertFittedFanAndEnvelopeStayInside(
+        ScreenRect monitor,
+        ScreenRect workArea,
+        int itemCount,
+        LabelDisplayMode labelMode,
+        TaskbarEdge edge,
+        double scale)
+    {
+        var availableWidthDip = workArea.Width / scale;
+        var availableHeightDip = workArea.Height / scale;
+        var fan = FanLayoutCalculator.CalculateForViewport(
+            itemCount,
+            edge,
+            labelMode,
+            availableWidthDip,
+            availableHeightDip);
+        const double envelopeToleranceDip = 1e-8;
+
+        Assert.Equal(itemCount, fan.Items.Count);
+        Assert.All(fan.Items, item => Assert.InRange(item.IconSizeDip, 44, 58));
+        Assert.InRange(
+            fan.VisualWidthDip,
+            0,
+            availableWidthDip + envelopeToleranceDip);
+        Assert.InRange(
+            fan.VisualHeightDip,
+            0,
+            availableHeightDip + envelopeToleranceDip);
+        AssertNoReservedFootprintOverlap(fan, labelMode);
+
+        var placement = WindowPlacementCalculator.CalculateEnvelope(
+            monitor,
+            workArea,
+            cursorX: monitor.X + (monitor.Width / 2),
+            cursorY: monitor.Y + (monitor.Height / 2),
+            fan.VisualWidthDip,
+            fan.VisualHeightDip,
+            scale,
+            edge);
+
+        AssertInside(workArea, placement);
+        return fan;
+    }
+
+    private static void AssertNoReservedFootprintOverlap(
+        FanLayoutResult fan,
+        LabelDisplayMode labelMode)
+    {
+        for (var left = 0; left < fan.Items.Count; left++)
+        {
+            for (var right = left + 1; right < fan.Items.Count; right++)
+            {
+                var leftItem = fan.Items[left];
+                var rightItem = fan.Items[right];
+                var (width, height) = GetReservedFootprint(
+                    leftItem.IconSizeDip,
+                    labelMode);
+                var xSeparation = Math.Abs(rightItem.XDip - leftItem.XDip);
+                var ySeparation = Math.Abs(rightItem.YDip - leftItem.YDip);
+
+                Assert.True(
+                    xSeparation >= width - 1e-8 || ySeparation >= height - 1e-8,
+                    $"Items {leftItem.Index} and {rightItem.Index} overlap by reserved bounds.");
+            }
+        }
+    }
+
+    private static (double Width, double Height) GetReservedFootprint(
+        double iconSizeDip,
+        LabelDisplayMode labelMode)
+    {
+        var labelHeightDip = labelMode switch
+        {
+            LabelDisplayMode.Hidden => 0,
+            LabelDisplayMode.HoverOrFocus => 16,
+            LabelDisplayMode.Always => 32,
+            _ => throw new ArgumentOutOfRangeException(nameof(labelMode), labelMode, null)
+        };
+
+        return (iconSizeDip, iconSizeDip + labelHeightDip);
+    }
+
+    private static double GetMinimumEuclideanChord(FanLayoutResult fan)
+    {
+        var minimumChord = double.PositiveInfinity;
+
+        for (var left = 0; left < fan.Items.Count; left++)
+        {
+            for (var right = left + 1; right < fan.Items.Count; right++)
+            {
+                var x = fan.Items[right].XDip - fan.Items[left].XDip;
+                var y = fan.Items[right].YDip - fan.Items[left].YDip;
+                minimumChord = Math.Min(minimumChord, Math.Sqrt((x * x) + (y * y)));
+            }
+        }
+
+        return minimumChord;
     }
 }
