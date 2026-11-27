@@ -282,7 +282,7 @@ public static class FanLayoutCalculator
                 * (lateralFootprint + CollisionClearanceDip)
                 / 2;
             var forwardForAngle = tier.Count == 1
-                ? 0
+                ? (forwardFootprint / 2) + CollisionClearanceDip
                 : (maximumLateral / Math.Tan(
                     DegreesToRadians(tier.MaximumAngleDegrees)))
                     + CollisionClearanceDip;
@@ -497,8 +497,11 @@ public static class FanLayoutCalculator
         double availableHeightDip)
     {
         var maximumAngles = CreateTierAngles(tier);
+        var forwardFootprint = edge is TaskbarEdge.Left or TaskbarEdge.Right
+            ? footprint.WidthDip
+            : footprint.HeightDip;
         var minimumRadius = tier.Count == 1
-            ? 0
+            ? (forwardFootprint / 2) + CollisionClearanceDip
             : MinimumAabbSeparatedTierRadius(
                     initialRadius: 0,
                     maximumAngles,
@@ -541,9 +544,6 @@ public static class FanLayoutCalculator
             ? 0
             : previousItems.Max(
                 item => GetForwardCoordinate(item, edge));
-        var forwardFootprint = edge is TaskbarEdge.Left or TaskbarEdge.Right
-            ? footprint.WidthDip
-            : footprint.HeightDip;
         var minimumForwardCoefficient = Math.Cos(
             DegreesToRadians(tier.MaximumAngleDegrees));
         var upperRadius = Math.Max(

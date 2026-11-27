@@ -62,8 +62,14 @@ public static class WindowPlacementCalculator
         ValidatePositiveFinite(scale, nameof(scale));
         ThrowIfInvalidWorkArea(workArea);
 
-        var width = ToPhysicalPixels(visualWidthDip, scale, nameof(visualWidthDip));
-        var height = ToPhysicalPixels(visualHeightDip, scale, nameof(visualHeightDip));
+        var width = CeilingPhysicalPixels(
+            visualWidthDip,
+            scale,
+            nameof(visualWidthDip));
+        var height = CeilingPhysicalPixels(
+            visualHeightDip,
+            scale,
+            nameof(visualHeightDip));
 
         if (width > workArea.Width)
         {
@@ -150,16 +156,35 @@ public static class WindowPlacementCalculator
         }
     }
 
-    private static int ToPhysicalPixels(double dip, double scale, string parameterName)
+    private static int CeilingPhysicalPixels(
+        double dip,
+        double scale,
+        string parameterName)
     {
-        var physicalSize = Math.Ceiling(dip * scale);
+        ValidatePositiveFinite(dip, parameterName);
+        ValidatePositiveFinite(scale, nameof(scale));
+
+        var product = dip * scale;
+
+        if (!double.IsFinite(product))
+        {
+            throw new ArgumentOutOfRangeException(parameterName, dip, null);
+        }
+
+        var nearest = Math.Round(product);
+        var tolerance = Math.Max(
+            1e-9,
+            Math.Max(Math.Abs(product), 1) * 1e-12);
+        var physicalSize = Math.Abs(product - nearest) <= tolerance
+            ? nearest
+            : Math.Ceiling(product);
 
         if (!double.IsFinite(physicalSize) || physicalSize > int.MaxValue)
         {
             throw new ArgumentOutOfRangeException(parameterName, dip, null);
         }
 
-        return Math.Max(1, (int)physicalSize);
+        return checked((int)Math.Max(1, physicalSize));
     }
 
     private static void ThrowIfInvalidWorkArea(ScreenRect workArea)

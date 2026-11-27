@@ -414,6 +414,74 @@ public sealed class WindowPlacementCalculatorTests
         Assert.Equal(111, result.Height);
     }
 
+    [Fact]
+    public void CalculateEnvelope_ExactWidthAtOneHundredFortyPercent_DoesNotAddPixel()
+    {
+        var workArea = new ScreenRect(0, 0, 1872, 1000);
+
+        var result = WindowPlacementCalculator.CalculateEnvelope(
+            workArea,
+            workArea,
+            cursorX: 936,
+            cursorY: 500,
+            visualWidthDip: 1872d / 1.4,
+            visualHeightDip: 100,
+            scale: 1.4,
+            TaskbarEdge.Bottom);
+
+        Assert.Equal(1872, result.Width);
+        AssertInside(workArea, result);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_ExactHeightAtOneHundredSeventyFivePercent_DoesNotAddPixel()
+    {
+        var workArea = new ScreenRect(0, 0, 1000, 1856);
+
+        var result = WindowPlacementCalculator.CalculateEnvelope(
+            workArea,
+            workArea,
+            cursorX: 500,
+            cursorY: 928,
+            visualWidthDip: 100,
+            visualHeightDip: 1856d / 1.75,
+            scale: 1.75,
+            TaskbarEdge.Bottom);
+
+        Assert.Equal(1856, result.Height);
+        AssertInside(workArea, result);
+    }
+
+    [Fact]
+    public void CalculateEnvelope_GenuinelyFractionalWidth_CeilsAndRejectsOverflow()
+    {
+        var visualWidthDip = 1872.01 / 1.4;
+        var physicalWidth = WindowPlacementCalculator.CalculateEnvelope(
+            new ScreenRect(0, 0, 1873, 1000),
+            new ScreenRect(0, 0, 1873, 1000),
+            cursorX: 936,
+            cursorY: 500,
+            visualWidthDip,
+            visualHeightDip: 100,
+            scale: 1.4,
+            TaskbarEdge.Bottom);
+
+        Assert.Equal(1873, physicalWidth.Width);
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            WindowPlacementCalculator.CalculateEnvelope(
+                new ScreenRect(0, 0, 1872, 1000),
+                new ScreenRect(0, 0, 1872, 1000),
+                cursorX: 936,
+                cursorY: 500,
+                visualWidthDip,
+                visualHeightDip: 100,
+                scale: 1.4,
+                TaskbarEdge.Bottom));
+
+        Assert.Equal("visualWidthDip", exception.ParamName);
+    }
+
     [Theory]
     [MemberData(nameof(RealViewportCases))]
     public void CalculateEnvelope_WithViewportFittedFan_FitsRepresentativePhysicalDisplays(

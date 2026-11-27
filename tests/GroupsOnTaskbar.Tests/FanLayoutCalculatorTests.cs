@@ -149,6 +149,46 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Theory]
+    [MemberData(nameof(FootprintCases))]
+    public void CalculateForViewport_WithSingleItemNearNominalFit_RetainsFanAnchor(
+        TaskbarEdge edge,
+        LabelDisplayMode labelMode)
+    {
+        var nominal = FanLayoutCalculator.Calculate(1, edge, labelMode);
+        var nominalItem = Assert.Single(nominal.Items);
+        var availableWidthDip =
+            edge is TaskbarEdge.Left or TaskbarEdge.Right
+                ? nominal.VisualWidthDip - 0.1
+                : 100;
+        var availableHeightDip =
+            edge is TaskbarEdge.Top or TaskbarEdge.Bottom
+                ? nominal.VisualHeightDip - 0.1
+                : 100;
+
+        var result = FanLayoutCalculator.CalculateForViewport(
+            1,
+            edge,
+            labelMode,
+            availableWidthDip,
+            availableHeightDip);
+        var item = Assert.Single(result.Items);
+
+        Assert.Equal(240, nominalItem.RadiusDip);
+        AssertViewportFit(
+            result,
+            labelMode,
+            edge,
+            1,
+            availableWidthDip,
+            availableHeightDip);
+        Assert.Equal(58, item.IconSizeDip);
+        Assert.Equal(0, item.Tier);
+        Assert.Equal(0, item.AngleDegrees);
+        Assert.InRange(item.RadiusDip, 239.899, 239.901);
+        Assert.True(GetForwardCoordinate(item, edge) > 0);
+    }
+
+    [Theory]
     [InlineData(7)]
     [InlineData(14)]
     [InlineData(24)]
