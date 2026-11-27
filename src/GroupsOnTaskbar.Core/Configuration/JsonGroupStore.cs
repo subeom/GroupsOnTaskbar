@@ -265,6 +265,7 @@ public sealed class JsonGroupStore : IGroupStore
         byte[] originalBytes;
         try
         {
+            _testHooks?.BeforeReadSourceForReset?.Invoke(_settingsPath);
             originalBytes = await File.ReadAllBytesAsync(
                 _settingsPath,
                 cancellationToken).ConfigureAwait(false);
@@ -279,6 +280,18 @@ public sealed class JsonGroupStore : IGroupStore
         {
             throw new IOException(
                 $"The configuration file '{_settingsPath}' does not exist, so it cannot be backed up.",
+                exception);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new IOException(
+                "The settings file could not be read before recovery. Your saved settings were not replaced.",
+                exception);
+        }
+        catch (IOException exception)
+        {
+            throw new IOException(
+                "The settings file could not be read before recovery. Your saved settings were not replaced.",
                 exception);
         }
 
@@ -434,32 +447,49 @@ public sealed class JsonGroupStore : IGroupStore
             : errorCode is LinuxTryAgain or MacOsWouldBlock;
     }
 
-    private static async Task VerifyBackupAsync(
+    private async Task VerifyBackupAsync(
         string backupPath,
         byte[] expectedBytes,
         CancellationToken cancellationToken)
     {
-        await using var stream = new FileStream(
-            backupPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            bufferSize: 4096,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (stream.Length != expectedBytes.LongLength)
+        cancellationToken.ThrowIfCancellationRequested();
+
+        FileStream stream;
+        try
+        {
+            _testHooks?.BeforeOpenBackupForVerification?.Invoke(backupPath);
+            stream = new FileStream(
+                backupPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 4096,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+        }
+        catch (UnauthorizedAccessException exception)
         {
             throw new IOException(
-                $"The configuration backup length does not match the source ({stream.Length} != {expectedBytes.LongLength}).");
+                "The configuration backup could not be opened for verification. Your saved settings were not replaced.",
+                exception);
         }
 
-        var backupHash = await SHA256.HashDataAsync(
-            stream,
-            cancellationToken).ConfigureAwait(false);
-        var expectedHash = SHA256.HashData(expectedBytes);
-        if (!CryptographicOperations.FixedTimeEquals(backupHash, expectedHash))
+        await using (stream)
         {
-            throw new IOException(
-                "The configuration backup SHA-256 does not match the source.");
+            if (stream.Length != expectedBytes.LongLength)
+            {
+                throw new IOException(
+                    $"The configuration backup length does not match the source ({stream.Length} != {expectedBytes.LongLength}).");
+            }
+
+            var backupHash = await SHA256.HashDataAsync(
+                stream,
+                cancellationToken).ConfigureAwait(false);
+            var expectedHash = SHA256.HashData(expectedBytes);
+            if (!CryptographicOperations.FixedTimeEquals(backupHash, expectedHash))
+            {
+                throw new IOException(
+                    "The configuration backup SHA-256 does not match the source.");
+            }
         }
     }
 

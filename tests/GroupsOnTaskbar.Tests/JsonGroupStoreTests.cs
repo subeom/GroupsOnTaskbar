@@ -245,14 +245,72 @@ public sealed class JsonGroupStoreTests
         var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
         var originalBytes = " { \"schemaVersion\": 99 } \n"u8.ToArray();
         await File.WriteAllBytesAsync(settingsPath, originalBytes);
-        var store = new JsonGroupStore(temporaryDirectory.Path);
+        var hookCallCount = 0;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeReadSourceForReset = _ =>
+            {
+                hookCallCount++;
+                throw new UnauthorizedAccessException("Injected initial read failure.");
+            },
+            BeforeOpenBackupForVerification = _ =>
+            {
+                hookCallCount++;
+                throw new UnauthorizedAccessException("Injected backup open failure.");
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            timeProvider: null,
+            testHooks: hooks);
         using var cancellationSource = new CancellationTokenSource();
         cancellationSource.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => store.BackUpAndResetAsync(cancellationSource.Token));
 
+        Assert.Equal(0, hookCallCount);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenInitialSourceReadIsUnauthorized_ThrowsIOException()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        string? readPath = null;
+        var accessFailure = new UnauthorizedAccessException("Injected initial read failure.");
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            timeProvider: null,
+            testHooks: new JsonGroupStoreTestHooks
+            {
+                BeforeReadSourceForReset = path =>
+                {
+                    readPath = path;
+                    throw accessFailure;
+                }
+            });
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
+        Assert.Same(accessFailure, exception.InnerException);
+        Assert.Equal(settingsPath, readPath);
+        Assert.DoesNotContain(settingsPath, exception.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "saved settings",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Empty(
+            Directory.GetFiles(
+                temporaryDirectory.Path,
+                "settings-v1.corrupt-*.json"));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
     }
 
     [Fact]
@@ -277,6 +335,80 @@ public sealed class JsonGroupStoreTests
         Assert.IsNotType<ConfigurationSourceChangedException>(exception);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
         Assert.Equal(existingBackupBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenBackupCannotBeOpenedForVerification_ThrowsIOException()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        string? openedBackupPath = null;
+        var accessFailure = new UnauthorizedAccessException("Injected backup open failure.");
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeOpenBackupForVerification = path =>
+                {
+                    openedBackupPath = path;
+                    throw accessFailure;
+                }
+            });
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
+
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
+        Assert.Same(accessFailure, exception.InnerException);
+        Assert.Equal(backupPath, openedBackupPath);
+        Assert.DoesNotContain(backupPath, exception.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "backup",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenVerificationStartsCanceled_PropagatesCancellation()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        var backupPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.corrupt-20260818-115208.json");
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        using var cancellationSource = new CancellationTokenSource();
+        var hookCallCount = 0;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeBackupVerification = _ => cancellationSource.Cancel(),
+                BeforeOpenBackupForVerification = _ =>
+                {
+                    hookCallCount++;
+                    throw new UnauthorizedAccessException("Injected backup open failure.");
+                }
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => store.BackUpAndResetAsync(cancellationSource.Token));
+
+        Assert.Equal(0, hookCallCount);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
     }
 
