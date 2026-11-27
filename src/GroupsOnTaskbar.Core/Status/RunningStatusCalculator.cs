@@ -27,24 +27,16 @@ public static class RunningStatusCalculator
         }
 
         var binding = target.PlatformBindings?.Windows;
-        if (binding is null
-            || !WindowsTargetPathPolicy.TryNormalize(
-                binding.Path,
-                out var normalizedTargetPath)
-            || !ShortcutTargetValidator.IsPathCompatibleWithKind(
-                binding.Kind,
-                normalizedTargetPath))
-        {
-            return Unavailable(snapshot);
-        }
-
-        var processId = FindMatchingProcessId(
-            snapshot,
-            binding,
-            normalizedTargetPath);
+        var executableCandidates = BuildExecutableCandidates(binding);
+        var processId = FindMatchingProcessId(snapshot, executableCandidates);
         if (processId is > 0)
         {
             return RunningConfirmed(snapshot, processId.Value);
+        }
+
+        if (!IsTargetAvailable(binding))
+        {
+            return Unavailable(snapshot);
         }
 
         if (snapshot.HasIncompletePermissionAccess)
@@ -65,49 +57,71 @@ public static class RunningStatusCalculator
                 NotRunningAccessibilityText);
     }
 
-    private static int? FindMatchingProcessId(
-        ProcessSnapshot snapshot,
-        WindowsTargetBinding binding,
-        string normalizedTargetPath)
+    private static HashSet<string> BuildExecutableCandidates(
+        WindowsTargetBinding? binding)
     {
-        var candidates = new List<string>();
+        var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (binding is null)
+        {
+            return candidates;
+        }
 
         if (WindowsTargetPathPolicy.TryNormalize(
             binding.LastVerifiedResolvedPath,
-            out var normalizedResolvedPath))
+            out var normalizedResolvedPath)
+            && normalizedResolvedPath.EndsWith(
+                ".exe",
+                StringComparison.OrdinalIgnoreCase))
         {
             candidates.Add(normalizedResolvedPath);
         }
 
         if (binding.Kind is WindowsTargetKind.Executable
-            or WindowsTargetKind.PackagedApplication)
+            or WindowsTargetKind.PackagedApplication
+            && WindowsTargetPathPolicy.TryNormalize(
+                binding.Path,
+                out var normalizedTargetPath)
+            && normalizedTargetPath.EndsWith(
+                ".exe",
+                StringComparison.OrdinalIgnoreCase))
         {
             candidates.Add(normalizedTargetPath);
         }
 
-        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        return candidates;
+    }
+
+    private static int? FindMatchingProcessId(
+        ProcessSnapshot snapshot,
+        IReadOnlySet<string> executableCandidates)
+    {
+        foreach (var processId in snapshot.RunningProcessIds
+            .Where(static processId => processId > 0)
+            .Order())
         {
-            foreach (var processId in snapshot.RunningProcessIds
-                .Where(static processId => processId > 0)
-                .Order())
+            if (snapshot.ExecutablePathsByProcessId.TryGetValue(
+                processId,
+                out var executablePath)
+                && WindowsTargetPathPolicy.TryNormalize(
+                    executablePath,
+                    out var normalizedExecutablePath)
+                && executableCandidates.Contains(normalizedExecutablePath))
             {
-                if (snapshot.ExecutablePathsByProcessId.TryGetValue(
-                    processId,
-                    out var executablePath)
-                    && WindowsTargetPathPolicy.TryNormalize(
-                        executablePath,
-                        out var normalizedExecutablePath)
-                    && StringComparer.OrdinalIgnoreCase.Equals(
-                        candidate,
-                        normalizedExecutablePath))
-                {
-                    return processId;
-                }
+                return processId;
             }
         }
 
         return null;
     }
+
+    private static bool IsTargetAvailable(WindowsTargetBinding? binding)
+        => binding is not null
+            && WindowsTargetPathPolicy.TryNormalize(
+                binding.Path,
+                out var normalizedTargetPath)
+            && ShortcutTargetValidator.IsPathCompatibleWithKind(
+                binding.Kind,
+                normalizedTargetPath);
 
     private static AppLiveStatus RunningConfirmed(
         ProcessSnapshot snapshot,

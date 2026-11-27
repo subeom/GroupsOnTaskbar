@@ -30,6 +30,30 @@ public sealed class RunningStatusCalculatorTests
     }
 
     [Fact]
+    public void Expected_running_process_id_wins_over_an_exact_path_match_for_another_process()
+    {
+        var target = WindowsShortcut(@"C:\Apps\Editor.exe");
+        var snapshot = Snapshot(
+            [41, 88],
+            new Dictionary<int, string>
+            {
+                [41] = @"C:\Apps\Editor.exe",
+                [88] = @"C:\Apps\Other.exe"
+            });
+
+        var status = RunningStatusCalculator.Calculate(
+            target,
+            snapshot,
+            expectedProcessId: 88);
+
+        AssertStatus(
+            status,
+            AppLiveStatusKind.RunningConfirmed,
+            88,
+            "Running");
+    }
+
+    [Fact]
     public void Expected_running_process_id_confirms_target_without_a_Windows_binding()
     {
         var target = new AppShortcut(
@@ -74,7 +98,7 @@ public sealed class RunningStatusCalculatorTests
     }
 
     [Fact]
-    public void Last_verified_resolved_path_is_checked_before_the_original_executable_path()
+    public void Exact_path_matches_use_the_lowest_process_id_across_candidates()
     {
         var target = Shortcut(
             new WindowsTargetBinding(
@@ -88,6 +112,34 @@ public sealed class RunningStatusCalculatorTests
             {
                 [51] = @"C:\Apps\Alias.exe",
                 [62] = @"C:\Physical\Editor.exe"
+            });
+
+        var status = RunningStatusCalculator.Calculate(target, snapshot);
+
+        AssertStatus(
+            status,
+            AppLiveStatusKind.RunningConfirmed,
+            51,
+            "Running");
+    }
+
+    [Theory]
+    [InlineData("relative-path.exe")]
+    [InlineData(@"C:\Old\Editor.lnk")]
+    public void Last_verified_resolved_executable_path_confirms_with_a_malformed_or_stale_binding_path(
+        string bindingPath)
+    {
+        var target = Shortcut(
+            new WindowsTargetBinding(
+                WindowsTargetKind.Executable,
+                bindingPath,
+                @"C:\Physical\Editor.exe",
+                null));
+        var snapshot = Snapshot(
+            [62],
+            new Dictionary<int, string>
+            {
+                [62] = @"c:\physical\.\EDITOR.EXE"
             });
 
         var status = RunningStatusCalculator.Calculate(target, snapshot);
@@ -125,6 +177,31 @@ public sealed class RunningStatusCalculatorTests
     }
 
     [Fact]
+    public void Last_verified_link_path_does_not_count_as_a_process_executable()
+    {
+        var target = Shortcut(
+            new WindowsTargetBinding(
+                WindowsTargetKind.ShellLink,
+                @"C:\Links\Editor.lnk",
+                @"C:\Links\Resolved.lnk",
+                null));
+        var snapshot = Snapshot(
+            [12],
+            new Dictionary<int, string>
+            {
+                [12] = @"C:\Links\Resolved.lnk"
+            });
+
+        var status = RunningStatusCalculator.Calculate(target, snapshot);
+
+        AssertStatus(
+            status,
+            AppLiveStatusKind.NotRunning,
+            null,
+            "Not running");
+    }
+
+    [Fact]
     public void Shell_link_path_does_not_count_as_a_process_executable()
     {
         var target = Shortcut(
@@ -147,6 +224,84 @@ public sealed class RunningStatusCalculatorTests
             AppLiveStatusKind.NotRunning,
             null,
             "Not running");
+    }
+
+    [Fact]
+    public void Packaged_application_link_path_does_not_count_as_a_process_executable()
+    {
+        var target = Shortcut(
+            new WindowsTargetBinding(
+                WindowsTargetKind.PackagedApplication,
+                @"C:\Apps\Package.lnk",
+                null,
+                "Contoso.Package!App",
+                "Contoso.Package_8wekyb3d8bbwe"));
+        var snapshot = Snapshot(
+            [12],
+            new Dictionary<int, string>
+            {
+                [12] = @"C:\Apps\Package.lnk"
+            });
+
+        var status = RunningStatusCalculator.Calculate(target, snapshot);
+
+        AssertStatus(
+            status,
+            AppLiveStatusKind.NotRunning,
+            null,
+            "Not running");
+    }
+
+    [Fact]
+    public void Packaged_application_executable_path_can_confirm_a_running_process()
+    {
+        var target = Shortcut(
+            new WindowsTargetBinding(
+                WindowsTargetKind.PackagedApplication,
+                @"C:\Apps\Package.exe",
+                null,
+                "Contoso.Package!App",
+                "Contoso.Package_8wekyb3d8bbwe"));
+        var snapshot = Snapshot(
+            [12],
+            new Dictionary<int, string>
+            {
+                [12] = @"c:\apps\.\PACKAGE.EXE"
+            });
+
+        var status = RunningStatusCalculator.Calculate(target, snapshot);
+
+        AssertStatus(
+            status,
+            AppLiveStatusKind.RunningConfirmed,
+            12,
+            "Running");
+    }
+
+    [Fact]
+    public void Packaged_application_can_confirm_by_its_verified_resolved_executable_path()
+    {
+        var target = Shortcut(
+            new WindowsTargetBinding(
+                WindowsTargetKind.PackagedApplication,
+                @"C:\Apps\Package.lnk",
+                @"C:\Program Files\Package\Package.exe",
+                "Contoso.Package!App",
+                "Contoso.Package_8wekyb3d8bbwe"));
+        var snapshot = Snapshot(
+            [23],
+            new Dictionary<int, string>
+            {
+                [23] = @"c:\program files\package\package.EXE"
+            });
+
+        var status = RunningStatusCalculator.Calculate(target, snapshot);
+
+        AssertStatus(
+            status,
+            AppLiveStatusKind.RunningConfirmed,
+            23,
+            "Running");
     }
 
     [Fact]
