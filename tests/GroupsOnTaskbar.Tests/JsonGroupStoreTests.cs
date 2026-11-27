@@ -271,8 +271,10 @@ public sealed class JsonGroupStoreTests
             temporaryDirectory.Path,
             new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)));
 
-        await Assert.ThrowsAsync<IOException>(() => store.BackUpAndResetAsync());
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.BackUpAndResetAsync());
 
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
         Assert.Equal(existingBackupBytes, await File.ReadAllBytesAsync(backupPath));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
@@ -300,9 +302,10 @@ public sealed class JsonGroupStoreTests
             new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
             hooks);
 
-        var exception = await Assert.ThrowsAsync<IOException>(
+        var exception = await Assert.ThrowsAsync<ConfigurationSourceChangedException>(
             () => store.BackUpAndResetAsync());
 
+        Assert.Equal(settingsPath, exception.SettingsPath);
         Assert.Contains("changed", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(publishedBackupPath);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(publishedBackupPath));
@@ -352,7 +355,7 @@ public sealed class JsonGroupStoreTests
             new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
             hooks);
 
-        var exception = await Assert.ThrowsAsync<IOException>(
+        var exception = await Assert.ThrowsAsync<ConfigurationSourceChangedException>(
             () => store.BackUpAndResetAsync(
                 ConfigurationSourceFingerprint.Create(originalBytes)));
 
@@ -360,6 +363,7 @@ public sealed class JsonGroupStoreTests
         Assert.True(temporaryBytesWereWritten);
         Assert.True(backupExistedAtResetMove);
         Assert.True(backupHashWasValidAtResetMove);
+        Assert.Equal(settingsPath, exception.SettingsPath);
         Assert.Contains("changed", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
         Assert.Equal(newerBytes, await File.ReadAllBytesAsync(settingsPath));
@@ -394,9 +398,10 @@ public sealed class JsonGroupStoreTests
         AssertSourceFingerprint(originalBytes, loadResult.Recovery.SourceFingerprint);
         await File.WriteAllBytesAsync(settingsPath, replacementBytes);
 
-        await Assert.ThrowsAsync<IOException>(
+        var exception = await Assert.ThrowsAsync<ConfigurationSourceChangedException>(
             () => loadResult.Recovery!.BackUpAndResetAsync());
 
+        Assert.Equal(settingsPath, exception.SettingsPath);
         Assert.Equal(replacementBytes, await File.ReadAllBytesAsync(settingsPath));
         Assert.Empty(
             Directory.GetFiles(
@@ -441,6 +446,7 @@ public sealed class JsonGroupStoreTests
             () => store.BackUpAndResetAsync());
         var state = await store.LoadStateAsync();
 
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
         Assert.True(publishedBackupMatchedOriginal);
         Assert.NotNull(publishedBackupPath);
         Assert.True(File.Exists(publishedBackupPath));
@@ -509,9 +515,11 @@ public sealed class JsonGroupStoreTests
             testHooks: hooks);
         var replacement = previousConfiguration with { ShowAttentionBadge = false };
 
-        await Assert.ThrowsAsync<IOException>(() => store.SaveAsync(replacement));
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => store.SaveAsync(replacement));
         var loaded = await store.LoadAsync();
 
+        Assert.IsNotType<ConfigurationSourceChangedException>(exception);
         Assert.NotNull(temporaryPath);
         Assert.True(temporaryFileExisted);
         Assert.NotNull(temporaryBytes);

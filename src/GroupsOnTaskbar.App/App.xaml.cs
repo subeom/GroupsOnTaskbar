@@ -133,6 +133,7 @@ public partial class App : Application
                             await _logger.WriteAsync(nameof(App), exception);
                         }
 
+                        await ShowStartupRecoveryFailureDialogAsync(exception);
                         Application.Current.Exit();
                         return false;
                     }
@@ -239,6 +240,70 @@ public partial class App : Application
         return canBackUpAndReset && result == ContentDialogResult.Primary
             ? await recovery.BackUpAndResetAsync()
             : recovery.Exit();
+    }
+
+    private async Task ShowStartupRecoveryFailureDialogAsync(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        if (_mainWindow is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _mainWindow.AppWindow.Show();
+            _mainWindow.Activate();
+
+            var sourceChangedException =
+                exception as ConfigurationSourceChangedException;
+            var dialogContent = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = sourceChangedException is not null
+                            ? "Taskbar Groups detected that the settings file changed after you chose to back it up and reset it. Nothing was overwritten. Exit and reopen the app, then review the file before trying recovery again."
+                            : "The settings backup and reset did not complete. Taskbar Groups will exit without finishing recovery. Review the settings file and the app log before retrying.",
+                        TextWrapping = TextWrapping.WrapWholeWords
+                    }
+                }
+            };
+            var settingsPath = sourceChangedException?.SettingsPath
+                ?? (exception as CorruptConfigurationException)?.SettingsPath;
+            if (!string.IsNullOrWhiteSpace(settingsPath))
+            {
+                dialogContent.Children.Add(
+                    new TextBlock
+                    {
+                        Text = $"Path: {settingsPath}",
+                        TextWrapping = TextWrapping.WrapWholeWords
+                    });
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = sourceChangedException is not null
+                    ? "Settings changed"
+                    : "Settings could not be reset",
+                CloseButtonText = "Exit",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = _mainWindow.RootHost.XamlRoot,
+                Content = dialogContent
+            };
+
+            await dialog.ShowAsync();
+        }
+        catch (Exception dialogException)
+        {
+            if (_logger is not null)
+            {
+                await _logger.WriteAsync(nameof(App), dialogException);
+            }
+        }
     }
 
     private async Task ShowStartupLoadFailureDialogAsync(Exception exception)

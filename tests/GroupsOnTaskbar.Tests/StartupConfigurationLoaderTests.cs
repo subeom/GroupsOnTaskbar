@@ -143,6 +143,8 @@ public sealed class StartupConfigurationLoaderTests
         var loadResult = await loader.LoadAsync();
 
         Assert.NotNull(loadResult.Recovery);
+        Assert.False(loadResult.Recovery.CanBackUpAndReset);
+        Assert.Null(loadResult.Recovery.SourceFingerprint);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => loadResult.Recovery!.BackUpAndResetAsync());
@@ -184,6 +186,42 @@ public sealed class StartupConfigurationLoaderTests
         Assert.Empty(state.Reasons);
         Assert.Null(state.SourceFingerprint);
         Assert.Equal(1, store.LoadCallCount);
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenLegacyStoreThrowsCorrupt_ReturnsCorruptStateWithoutFingerprint()
+    {
+        var store = new LegacyCorruptGroupStore();
+
+        var state = await ((IGroupReader)store).LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.Equal(store.SettingsPath, state.SettingsPath);
+        Assert.Equal(store.Reasons, state.Reasons);
+        Assert.Null(state.SourceFingerprint);
+        Assert.Equal(1, store.LoadCallCount);
+    }
+
+    [Fact]
+    public async Task LoadAsync_WhenLegacyStoreThrowsCorrupt_RequiresFailClosedRecovery()
+    {
+        var store = new LegacyCorruptGroupStore();
+        var loader = new StartupConfigurationLoader(store);
+
+        var result = await loader.LoadAsync();
+
+        Assert.Equal(StartupConfigurationLoadStatus.RequiresDecision, result.Status);
+        Assert.NotNull(result.Recovery);
+        Assert.Equal(store.SettingsPath, result.Recovery.SettingsPath);
+        Assert.Equal(store.Reasons, result.Recovery.Reasons);
+        Assert.False(result.Recovery.CanBackUpAndReset);
+        Assert.Null(result.Recovery.SourceFingerprint);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => result.Recovery!.BackUpAndResetAsync());
+
+        Assert.Equal(0, store.BackUpAndResetCallCount);
     }
 
     [Fact]
@@ -349,6 +387,39 @@ public sealed class StartupConfigurationLoaderTests
         {
             LoadCallCount++;
             return Task.FromResult(configuration ?? LauncherConfiguration.Empty);
+        }
+
+        public Task SaveAsync(
+            LauncherConfiguration configuration,
+            CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<string> BackUpAndResetAsync(
+            CancellationToken cancellationToken = default)
+        {
+            BackUpAndResetCallCount++;
+            return Task.FromResult("backup.json");
+        }
+    }
+
+    private sealed class LegacyCorruptGroupStore : IGroupStore
+    {
+        public string SettingsPath { get; } =
+            @"C:\Users\Test\AppData\Local\TaskbarGroups\legacy-settings-v1.json";
+
+        public IReadOnlyList<string> Reasons { get; } =
+            ["document: The legacy settings file is damaged."];
+
+        public int BackUpAndResetCallCount { get; private set; }
+
+        public int LoadCallCount { get; private set; }
+
+        public Task<LauncherConfiguration> LoadAsync(
+            CancellationToken cancellationToken = default)
+        {
+            LoadCallCount++;
+            return Task.FromException<LauncherConfiguration>(
+                new CorruptConfigurationException(SettingsPath, Reasons));
         }
 
         public Task SaveAsync(

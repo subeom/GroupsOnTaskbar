@@ -286,8 +286,7 @@ public sealed class JsonGroupStore : IGroupStore
             expectedSource ?? ConfigurationSourceFingerprint.Create(originalBytes);
         if (!expectedFingerprint.Matches(originalBytes))
         {
-            throw new IOException(
-                $"The configuration file '{_settingsPath}' changed after it was loaded, so reset was not performed.");
+            throw new ConfigurationSourceChangedException(_settingsPath);
         }
 
         var timestamp = _timeProvider
@@ -477,29 +476,19 @@ public sealed class JsonGroupStore : IGroupStore
         }
         catch (IOException exception)
         {
-            throw new IOException(
-                $"The configuration file '{_settingsPath}' changed, went missing, or became unreadable after its backup was verified, so reset was not performed.",
-                exception);
+            throw new ConfigurationSourceChangedException(_settingsPath, exception);
         }
         catch (UnauthorizedAccessException exception)
         {
-            throw new IOException(
-                $"The configuration file '{_settingsPath}' changed, went missing, or became unreadable after its backup was verified, so reset was not performed.",
-                exception);
+            throw new ConfigurationSourceChangedException(_settingsPath, exception);
         }
 
-        if (currentBytes.LongLength != originalBytes.LongLength)
+        if (currentBytes.LongLength != originalBytes.LongLength
+            || !CryptographicOperations.FixedTimeEquals(
+                SHA256.HashData(currentBytes),
+                SHA256.HashData(originalBytes)))
         {
-            throw new IOException(
-                $"The configuration file '{_settingsPath}' changed after its backup was verified; reset was not performed ({currentBytes.LongLength} != {originalBytes.LongLength} bytes).");
-        }
-
-        var currentHash = SHA256.HashData(currentBytes);
-        var originalHash = SHA256.HashData(originalBytes);
-        if (!CryptographicOperations.FixedTimeEquals(currentHash, originalHash))
-        {
-            throw new IOException(
-                $"The configuration file '{_settingsPath}' changed after its backup was verified; reset was not performed (SHA-256 mismatch).");
+            throw new ConfigurationSourceChangedException(_settingsPath);
         }
     }
 
