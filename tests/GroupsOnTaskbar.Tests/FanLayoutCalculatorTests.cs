@@ -226,11 +226,10 @@ public sealed class FanLayoutCalculatorTests
 
     [Theory]
     [MemberData(nameof(FootprintCases))]
-    public void CalculateForViewport_WithGenerousSpace_StrictlyOrdersNominalTiersForward(
+    public void CalculateForViewport_WithGenerousSpace_StrictlyOrdersViewportTiersForward(
         TaskbarEdge edge,
         LabelDisplayMode labelMode)
     {
-        var nominal = FanLayoutCalculator.Calculate(8, edge, labelMode);
         var result = FanLayoutCalculator.CalculateForViewport(
             8,
             edge,
@@ -238,8 +237,8 @@ public sealed class FanLayoutCalculatorTests
             availableWidthDip: 2000,
             availableHeightDip: 2000);
 
-        Assert.Equal(nominal.Items, result.Items);
-        AssertUniformTierRadii(result);
+        AssertViewportFit(result, labelMode, edge, 8, 2000, 2000);
+        Assert.All(result.Items, item => Assert.Equal(58, item.IconSizeDip));
         AssertStrictAnnularTierOrdering(result, edge);
     }
 
@@ -754,30 +753,86 @@ public sealed class FanLayoutCalculatorTests
     }
 
     [Fact]
-    public void CalculateForViewport_WithGenerousSpace_RetainsNominalGeometry()
+    public void CalculateForViewport_SevenItemBottomHover_HeightGrowth_DoesNotCollapseEnvelope()
     {
-        var nominal = FanLayoutCalculator.Calculate(
-            32,
-            TaskbarEdge.Left,
-            LabelDisplayMode.Always);
+        const double availableWidthDip = 640;
+        const double priorHeightDip = 455;
+        const double laterHeightDip = 456;
+        const double toleranceDip = 1e-8;
+        var prior = FanLayoutCalculator.CalculateForViewport(
+            7,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip,
+            priorHeightDip);
+        var later = FanLayoutCalculator.CalculateForViewport(
+            7,
+            TaskbarEdge.Bottom,
+            LabelDisplayMode.HoverOrFocus,
+            availableWidthDip,
+            laterHeightDip);
+
+        AssertViewportFit(
+            prior,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            7,
+            availableWidthDip,
+            priorHeightDip);
+        AssertViewportFit(
+            later,
+            LabelDisplayMode.HoverOrFocus,
+            TaskbarEdge.Bottom,
+            7,
+            availableWidthDip,
+            laterHeightDip);
+        Assert.True(
+            later.Items[0].IconSizeDip + toleranceDip >= prior.Items[0].IconSizeDip,
+            $"Growing height from {priorHeightDip:0.###} to " +
+            $"{laterHeightDip:0.###} reduced icon size from " +
+            $"{prior.Items[0].IconSizeDip:0.###} to " +
+            $"{later.Items[0].IconSizeDip:0.###} DIP.");
+        Assert.True(
+            later.VisualWidthDip + toleranceDip >= prior.VisualWidthDip,
+            $"Growing height from {priorHeightDip:0.###} to " +
+            $"{laterHeightDip:0.###} collapsed width from " +
+            $"{prior.VisualWidthDip:0.########} to " +
+            $"{later.VisualWidthDip:0.########} DIP.");
+        Assert.True(
+            later.VisualHeightDip + toleranceDip >= prior.VisualHeightDip,
+            $"Growing height from {priorHeightDip:0.###} to " +
+            $"{laterHeightDip:0.###} collapsed height from " +
+            $"{prior.VisualHeightDip:0.########} to " +
+            $"{later.VisualHeightDip:0.########} DIP.");
+    }
+
+    [Fact]
+    public void CalculateForViewport_WithGenerousSpace_PreservesStableGeometry()
+    {
+        const int itemCount = 32;
+        const TaskbarEdge edge = TaskbarEdge.Left;
+        const LabelDisplayMode labelMode = LabelDisplayMode.Always;
         var result = FanLayoutCalculator.CalculateForViewport(
-            32,
-            TaskbarEdge.Left,
-            LabelDisplayMode.Always,
+            itemCount,
+            edge,
+            labelMode,
             availableWidthDip: 2000,
             availableHeightDip: 2000);
 
-        Assert.Equal(nominal.NoticeCardRequired, result.NoticeCardRequired);
-        AssertClose(nominal.PivotXOffsetDip, result.PivotXOffsetDip);
-        AssertClose(nominal.PivotYOffsetDip, result.PivotYOffsetDip);
-        AssertClose(nominal.VisualWidthDip, result.VisualWidthDip);
-        AssertClose(nominal.VisualHeightDip, result.VisualHeightDip);
-        Assert.Equal(nominal.Items.Count, result.Items.Count);
-
-        for (var index = 0; index < nominal.Items.Count; index++)
-        {
-            Assert.Equal(nominal.Items[index], result.Items[index]);
-        }
+        AssertViewportFit(result, labelMode, edge, itemCount, 2000, 2000);
+        Assert.Equal(
+            Enumerable.Range(0, itemCount),
+            result.Items.Select(item => item.Index));
+        Assert.All(
+            result.Items,
+            item => Assert.Equal(DefaultIconSizeDip, item.IconSizeDip));
+        Assert.All(
+            result.Items,
+            item => Assert.InRange(
+                Math.Abs(item.AngleDegrees),
+                0,
+                item.Tier == 0 ? 38 : 44));
+        AssertStrictAnnularTierOrdering(result, edge);
     }
 
     [Theory]

@@ -65,24 +65,25 @@ public static class FanLayoutCalculator
         ValidatePositiveFinite(availableWidthDip, nameof(availableWidthDip));
         ValidatePositiveFinite(availableHeightDip, nameof(availableHeightDip));
 
-        var nominal = itemCount == 0
-            ? CreateNoticeCardResult(edge)
-            : Calculate(itemCount, edge, labelMode);
-
-        if (FitsViewport(nominal, availableWidthDip, availableHeightDip))
-        {
-            return nominal;
-        }
-
         if (itemCount == 0)
         {
+            var noticeCard = CreateNoticeCardResult(edge);
+
+            if (FitsViewport(
+                    noticeCard,
+                    availableWidthDip,
+                    availableHeightDip))
+            {
+                return noticeCard;
+            }
+
             throw CreateViewportFitException(
                 itemCount,
                 edge,
                 labelMode,
                 availableWidthDip,
                 availableHeightDip,
-                nominal);
+                noticeCard);
         }
 
         FanLayoutResult? minimumLayout = null;
@@ -92,6 +93,26 @@ public static class FanLayoutCalculator
              iconSize--)
         {
             var fittingCandidates = new List<ExpandedViewportCandidate>(2);
+            var tightLayout = CalculateTightItems(
+                itemCount,
+                edge,
+                labelMode,
+                iconSize);
+
+            if (FitsViewport(
+                    tightLayout,
+                    availableWidthDip,
+                    availableHeightDip))
+            {
+                fittingCandidates.Add(
+                    MaximizeViewportExpansion(
+                        tightLayout,
+                        labelMode,
+                        edge,
+                        availableWidthDip,
+                        availableHeightDip));
+            }
+
             var compactLayout = CalculateFitItems(
                 itemCount,
                 edge,
@@ -111,26 +132,6 @@ public static class FanLayoutCalculator
                         availableWidthDip,
                         availableHeightDip,
                         isCompact: true));
-            }
-
-            var tightLayout = CalculateTightItems(
-                itemCount,
-                edge,
-                labelMode,
-                iconSize);
-
-            if (FitsViewport(
-                    tightLayout,
-                    availableWidthDip,
-                    availableHeightDip))
-            {
-                fittingCandidates.Add(
-                    MaximizeViewportExpansion(
-                        tightLayout,
-                        labelMode,
-                        edge,
-                        availableWidthDip,
-                        availableHeightDip));
             }
 
             if (fittingCandidates.Count > 0)
@@ -232,8 +233,7 @@ public static class FanLayoutCalculator
         double availableWidthDip,
         double availableHeightDip)
     {
-        // A fitting tight family preserves its filling polar envelope as the
-        // viewport grows. Rank only candidates within the preferred family.
+        // Keep family priority ahead of slack and expansion at each icon size.
         return candidates
             .OrderBy(candidate => candidate.IsCompact)
             .ThenBy(candidate =>
