@@ -46,7 +46,7 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
                 group.Shortcuts.Select(shortcut => new ShortcutViewModel(
                     shortcut.Id,
                     shortcut.DisplayName,
-                    shortcut.TargetPath,
+                    shortcut.WindowsBinding,
                     shortcut.IsAvailable))))
             .ToArray();
 

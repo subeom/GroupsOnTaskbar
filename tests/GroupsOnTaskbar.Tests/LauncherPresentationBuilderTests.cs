@@ -79,6 +79,92 @@ public sealed class LauncherPresentationBuilderTests
     }
 
     [Fact]
+    public void Create_PreservesOriginalWindowsBindingExactly()
+    {
+        var binding = new WindowsTargetBinding(
+            WindowsTargetKind.PackagedApplication,
+            @"C:\Program Files\Contoso\Contoso.exe",
+            @"C:\Program Files\WindowsApps\Contoso.App_1.0.0_x64\Contoso.exe",
+            "Contoso.App!App",
+            "Contoso.App_1234567890abc");
+        var shortcut = new AppShortcut(
+            Guid.NewGuid(),
+            "Contoso",
+            0,
+            new TargetPlatformBindings(binding, null));
+        var group = TestConfiguration.Group(Guid.NewGuid(), "Work", shortcut);
+
+        var presentation = LauncherPresentationBuilder.Create(
+            TestConfiguration.V2(group),
+            fileExists: _ => true);
+
+        var projected = Assert.Single(Assert.Single(presentation.Groups).Shortcuts);
+        Assert.Same(binding, projected.WindowsBinding);
+        Assert.Equal(binding.Path, projected.TargetPath);
+        Assert.Equal(WindowsTargetKind.PackagedApplication, projected.WindowsBinding.Kind);
+        Assert.Equal(binding.LastVerifiedResolvedPath, projected.WindowsBinding.LastVerifiedResolvedPath);
+        Assert.Equal(binding.AppUserModelId, projected.WindowsBinding.AppUserModelId);
+        Assert.Equal(binding.PackageFamilyName, projected.WindowsBinding.PackageFamilyName);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Apps\Target.exe", WindowsTargetKind.Executable)]
+    [InlineData(@"C:\Apps\Target.LNK", WindowsTargetKind.ShellLink)]
+    public void ShortcutPresentation_LegacyConstructorDerivesEquivalentBinding(
+        string targetPath,
+        WindowsTargetKind expectedKind)
+    {
+        var id = Guid.NewGuid();
+        var legacy = new ShortcutPresentation(id, "Target", targetPath, true);
+        var binding = new WindowsTargetBinding(expectedKind, targetPath, null, null);
+        var fromBinding = new ShortcutPresentation(id, "Target", binding, true);
+
+        Assert.Equal(expectedKind, legacy.WindowsBinding.Kind);
+        Assert.Equal(binding, legacy.WindowsBinding);
+        Assert.Same(binding, fromBinding.WindowsBinding);
+        Assert.Equal(legacy, fromBinding);
+        Assert.Equal(legacy.GetHashCode(), fromBinding.GetHashCode());
+
+        var (legacyId, displayName, legacyTargetPath, isAvailable) = legacy;
+        Assert.Equal(id, legacyId);
+        Assert.Equal("Target", displayName);
+        Assert.Equal(targetPath, legacyTargetPath);
+        Assert.True(isAvailable);
+    }
+
+    [Fact]
+    public void ShortcutPresentation_EqualityIncludesWindowsBinding()
+    {
+        var id = Guid.NewGuid();
+        const string targetPath = @"C:\Apps\Target.exe";
+        var first = new ShortcutPresentation(
+            id,
+            "Target",
+            new WindowsTargetBinding(
+                WindowsTargetKind.PackagedApplication,
+                targetPath,
+                @"C:\Resolved\Target.exe",
+                "Contoso.Target!Target",
+                "Contoso.Target_123"),
+            true);
+        var second = new ShortcutPresentation(
+            id,
+            "Target",
+            new WindowsTargetBinding(
+                WindowsTargetKind.Executable,
+                targetPath,
+                targetPath,
+                null),
+            true);
+
+        Assert.Equal(first.Id, second.Id);
+        Assert.Equal(first.DisplayName, second.DisplayName);
+        Assert.Equal(first.TargetPath, second.TargetPath);
+        Assert.Equal(first.IsAvailable, second.IsAvailable);
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
     public void Create_WhenPreviousSelectionStillExists_PreservesSelectedGroup()
     {
         var browsersId = Guid.Parse("A219180E-31B4-44DA-A0D6-999441DAE0F1");

@@ -1,6 +1,5 @@
 using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.Core.Launch;
-using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Placement;
 using GroupsOnTaskbar_App;
 using Microsoft.UI.Windowing;
@@ -29,6 +28,7 @@ public sealed class LauncherWindowController
     private long _visibilityGeneration;
     private long _launchRequestGeneration;
     private long _activeLaunchRequest;
+    private CancellationTokenSource? _activeLaunchCancellation;
 
     public LauncherWindowController(
         MainWindow window,
@@ -60,6 +60,8 @@ public sealed class LauncherWindowController
 
     public void Hide()
     {
+        CancelActiveLaunch();
+
         if (!_isVisible)
         {
             return;
@@ -153,11 +155,14 @@ public sealed class LauncherWindowController
         var visibilityGeneration = _visibilityGeneration;
         _activeLaunchRequest = requestGeneration;
         _isLaunchInFlight = true;
+        var launchCancellation = new CancellationTokenSource();
+        _activeLaunchCancellation = launchCancellation;
 
         try
         {
-            var binding = CreateWindowsTargetBinding(e.Shortcut.TargetPath);
-            var result = await _appLaunchService.LaunchAsync(binding);
+            var result = await _appLaunchService.LaunchAsync(
+                e.Shortcut.WindowsBinding,
+                launchCancellation.Token);
             if (visibilityGeneration != _visibilityGeneration || !_isVisible)
             {
                 return;
@@ -185,12 +190,20 @@ public sealed class LauncherWindowController
                 result.UserMessage ?? "Windows could not start this shortcut.",
                 MapSeverity(result.Status));
         }
+        catch (OperationCanceledException)
+            when (launchCancellation.IsCancellationRequested)
+        {
+            return;
+        }
         finally
         {
-            if (_activeLaunchRequest == requestGeneration)
+            if (_activeLaunchRequest == requestGeneration
+                && ReferenceEquals(_activeLaunchCancellation, launchCancellation))
             {
+                _activeLaunchCancellation = null;
                 _isLaunchInFlight = false;
                 _activeLaunchRequest = 0;
+                launchCancellation.Dispose();
             }
         }
     }
@@ -225,14 +238,8 @@ public sealed class LauncherWindowController
     private static InfoBarSeverity MapSeverity(LaunchStatus status)
         => status == LaunchStatus.TargetMissing ? InfoBarSeverity.Warning : InfoBarSeverity.Error;
 
-    private static WindowsTargetBinding CreateWindowsTargetBinding(string targetPath)
-    {
-        var kind = targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-            ? WindowsTargetKind.ShellLink
-            : WindowsTargetKind.Executable;
-
-        return new WindowsTargetBinding(kind, targetPath, null, null);
-    }
+    private void CancelActiveLaunch()
+        => _activeLaunchCancellation?.Cancel();
 
     private static ScreenRect ToScreenRect(RectInt32 rect)
         => new(rect.X, rect.Y, rect.Width, rect.Height);

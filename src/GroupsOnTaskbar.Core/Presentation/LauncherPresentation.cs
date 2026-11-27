@@ -1,3 +1,5 @@
+using GroupsOnTaskbar.Core.Models;
+
 namespace GroupsOnTaskbar.Core.Presentation;
 
 public sealed record LauncherPresentation
@@ -148,8 +150,69 @@ public sealed record GroupPresentation
     }
 }
 
-public sealed record ShortcutPresentation(
-    Guid Id,
-    string DisplayName,
-    string TargetPath,
-    bool IsAvailable);
+public sealed record ShortcutPresentation
+{
+    private WindowsTargetBinding _windowsBinding = null!;
+
+    public ShortcutPresentation(
+        Guid Id,
+        string DisplayName,
+        string TargetPath,
+        bool IsAvailable)
+        : this(
+            Id,
+            DisplayName,
+            CreateWindowsBinding(TargetPath),
+            IsAvailable)
+    {
+    }
+
+    public ShortcutPresentation(
+        Guid Id,
+        string DisplayName,
+        WindowsTargetBinding WindowsBinding,
+        bool IsAvailable)
+    {
+        ArgumentNullException.ThrowIfNull(WindowsBinding);
+
+        this.Id = Id;
+        this.DisplayName = DisplayName;
+        this._windowsBinding = WindowsBinding;
+        this.IsAvailable = IsAvailable;
+    }
+
+    public Guid Id { get; init; }
+
+    public string DisplayName { get; init; }
+
+    public string TargetPath
+    {
+        get => _windowsBinding.Path;
+        init => _windowsBinding = CreateWindowsBinding(value);
+    }
+
+    public bool IsAvailable { get; init; }
+
+    public WindowsTargetBinding WindowsBinding => _windowsBinding;
+
+    public void Deconstruct(
+        out Guid Id,
+        out string DisplayName,
+        out string TargetPath,
+        out bool IsAvailable)
+    {
+        Id = this.Id;
+        DisplayName = this.DisplayName;
+        TargetPath = this.TargetPath;
+        IsAvailable = this.IsAvailable;
+    }
+
+    private static WindowsTargetBinding CreateWindowsBinding(string targetPath)
+    {
+        var kind = targetPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+            ? WindowsTargetKind.ShellLink
+            : WindowsTargetKind.Executable;
+
+        return new WindowsTargetBinding(kind, targetPath, null, null);
+    }
+}

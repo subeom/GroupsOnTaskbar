@@ -28,7 +28,7 @@ public static class LauncherPresentationBuilder
                         return new ShortcutPresentation(
                             shortcut.Id,
                             shortcut.DisplayName,
-                            windows.Path,
+                            windows,
                             targetExists(windows.Path));
                     })
                     .ToArray();
