@@ -10,4 +10,12 @@ public interface IGroupStore : IGroupReader
 
     Task<string> BackUpAndResetAsync(
         CancellationToken cancellationToken = default);
+
+    Task<string> BackUpAndResetAsync(
+        ConfigurationSourceFingerprint expectedSource,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedSource);
+        return BackUpAndResetAsync(cancellationToken);
+    }
 }

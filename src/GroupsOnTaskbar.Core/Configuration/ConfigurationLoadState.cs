@@ -16,4 +16,5 @@ public sealed record ConfigurationLoadState(
     ConfigurationLoadKind Kind,
     LauncherConfiguration? Configuration,
     string SettingsPath,
-    IReadOnlyList<string> Reasons);
+    IReadOnlyList<string> Reasons,
+    ConfigurationSourceFingerprint? SourceFingerprint = null);

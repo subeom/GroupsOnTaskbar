@@ -20,7 +20,8 @@ public sealed class StartupConfigurationLoader(IGroupStore groupStore)
                 new StartupConfigurationRecovery(
                     _groupStore,
                     state.SettingsPath,
-                    state.Reasons))
+                    state.Reasons,
+                    state.SourceFingerprint))
         };
     }
 }
@@ -75,20 +76,30 @@ public sealed class StartupConfigurationRecovery
     internal StartupConfigurationRecovery(
         IGroupStore groupStore,
         string settingsPath,
-        IReadOnlyList<string> reasons)
+        IReadOnlyList<string> reasons,
+        ConfigurationSourceFingerprint? sourceFingerprint = null)
     {
         _groupStore = groupStore ?? throw new ArgumentNullException(nameof(groupStore));
         SettingsPath = settingsPath ?? throw new ArgumentNullException(nameof(settingsPath));
         Reasons = reasons ?? throw new ArgumentNullException(nameof(reasons));
+        SourceFingerprint = sourceFingerprint;
     }
 
     public string SettingsPath { get; }
 
     public IReadOnlyList<string> Reasons { get; }
 
+    public ConfigurationSourceFingerprint? SourceFingerprint { get; }
+
     public async Task<StartupConfigurationRecoveryResult> BackUpAndResetAsync(CancellationToken cancellationToken = default)
     {
-        var backupPath = await _groupStore.BackUpAndResetAsync(cancellationToken).ConfigureAwait(false);
+        var backupPath = SourceFingerprint is null
+            ? await _groupStore
+                .BackUpAndResetAsync(cancellationToken)
+                .ConfigureAwait(false)
+            : await _groupStore
+                .BackUpAndResetAsync(SourceFingerprint, cancellationToken)
+                .ConfigureAwait(false);
         return StartupConfigurationRecoveryResult.FromBackUpAndReset(LauncherConfiguration.Empty, backupPath);
     }
 

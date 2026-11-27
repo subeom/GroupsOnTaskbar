@@ -92,11 +92,14 @@ public sealed class StartupConfigurationLoaderTests
     [Fact]
     public async Task BackUpAndResetAsync_WhenConfigurationIsCorrupt_ReturnsEmptyConfigurationAndBackupPath()
     {
+        var sourceFingerprint =
+            ConfigurationSourceFingerprint.Create("{ not-valid-json"u8.ToArray());
         var store = new StubGroupStore
         {
             LoadStateResult = State(
                 ConfigurationLoadKind.Corrupt,
-                reasons: ["document: Unexpected end of JSON input."]),
+                reasons: ["document: Unexpected end of JSON input."],
+                sourceFingerprint: sourceFingerprint),
             BackupPath = @"C:\Users\Test\AppData\Local\TaskbarGroups\settings-v1.corrupt-20260818-131500.json"
         };
         var loader = new StartupConfigurationLoader(store);
@@ -105,6 +108,7 @@ public sealed class StartupConfigurationLoaderTests
 
         Assert.Equal(StartupConfigurationLoadStatus.RequiresDecision, result.Status);
         Assert.NotNull(result.Recovery);
+        Assert.Same(sourceFingerprint, result.Recovery.SourceFingerprint);
         Assert.Equal(0, store.BackUpAndResetCallCount);
 
         var recoveryResult = await result.Recovery!.BackUpAndResetAsync();
@@ -146,12 +150,14 @@ public sealed class StartupConfigurationLoaderTests
     private static ConfigurationLoadState State(
         ConfigurationLoadKind kind,
         LauncherConfiguration? configuration = null,
-        IReadOnlyList<string>? reasons = null)
+        IReadOnlyList<string>? reasons = null,
+        ConfigurationSourceFingerprint? sourceFingerprint = null)
         => new(
             kind,
             configuration,
             @"C:\Users\Test\AppData\Local\TaskbarGroups\settings-v1.json",
-            reasons ?? []);
+            reasons ?? [],
+            sourceFingerprint);
 
     private sealed class StubGroupStore : IGroupStore
     {
