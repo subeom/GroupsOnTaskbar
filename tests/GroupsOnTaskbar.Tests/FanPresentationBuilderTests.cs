@@ -253,6 +253,73 @@ public sealed class FanPresentationBuilderTests
     }
 
     [Fact]
+    public void Constructor_SnapshotsMutableCollectionsAsReadOnlyLists()
+    {
+        var placement = new FanItemPlacement(0, 0, 0, 100, 32, 10, 20);
+        var replacementPlacement = new FanItemPlacement(1, 0, 15, 110, 32, 30, 40);
+        var item = new FanItemPresentation(
+            Guid.NewGuid(),
+            "Original",
+            @"C:\Apps\Original.exe",
+            TargetAvailability.Available,
+            placement);
+        var replacementItem = item with { DisplayName = "Replacement" };
+        var items = new List<FanItemPresentation> { item };
+        var placements = new List<FanItemPlacement> { placement };
+
+        var presentation = new FanPresentation(
+            Guid.NewGuid(),
+            "Work",
+            items,
+            placements,
+            LabelDisplayMode.HoverOrFocus,
+            false);
+
+        items[0] = replacementItem;
+        items.Add(replacementItem);
+        placements[0] = replacementPlacement;
+        placements.Add(replacementPlacement);
+
+        Assert.Equal(item, Assert.Single(presentation.Items));
+        Assert.Equal(placement, Assert.Single(presentation.ItemPlacements));
+
+        var exposedItems = Assert.IsAssignableFrom<IList<FanItemPresentation>>(presentation.Items);
+        var exposedPlacements =
+            Assert.IsAssignableFrom<IList<FanItemPlacement>>(presentation.ItemPlacements);
+        Assert.Throws<NotSupportedException>(() => exposedItems[0] = replacementItem);
+        Assert.Throws<NotSupportedException>(() => exposedPlacements[0] = replacementPlacement);
+        Assert.Null(
+            typeof(FanPresentation).GetProperty(nameof(FanPresentation.Items))!.SetMethod);
+        Assert.Null(
+            typeof(FanPresentation).GetProperty(nameof(FanPresentation.ItemPlacements))!.SetMethod);
+    }
+
+    [Fact]
+    public void Constructor_WhenCollectionArgumentsAreNull_ThrowsArgumentNullException()
+    {
+        Assert.Equal(
+            "Items",
+            Assert.Throws<ArgumentNullException>(
+                () => new FanPresentation(
+                    Guid.NewGuid(),
+                    "Work",
+                    null!,
+                    Array.Empty<FanItemPlacement>(),
+                    LabelDisplayMode.HoverOrFocus,
+                    false)).ParamName);
+        Assert.Equal(
+            "ItemPlacements",
+            Assert.Throws<ArgumentNullException>(
+                () => new FanPresentation(
+                    Guid.NewGuid(),
+                    "Work",
+                    Array.Empty<FanItemPresentation>(),
+                    null!,
+                    LabelDisplayMode.HoverOrFocus,
+                    false)).ParamName);
+    }
+
+    [Fact]
     public void Create_WhenARequiredArgumentIsNull_ThrowsArgumentNullException()
     {
         var group = TestConfiguration.Group(Guid.NewGuid(), "Work");

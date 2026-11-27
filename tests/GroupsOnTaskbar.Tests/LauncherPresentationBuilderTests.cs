@@ -215,6 +215,90 @@ public sealed class LauncherPresentationBuilderTests
     }
 
     [Fact]
+    public void GroupPresentation_ConstructorSnapshotsMutableShortcutsAsReadOnlyList()
+    {
+        var shortcut = new ShortcutPresentation(
+            Guid.NewGuid(),
+            "Original",
+            @"C:\Apps\Original.exe",
+            true);
+        var replacement = shortcut with { DisplayName = "Replacement" };
+        var shortcuts = new List<ShortcutPresentation> { shortcut };
+
+        var presentation = new GroupPresentation(
+            Guid.NewGuid(),
+            "Work",
+            "Work.lnk",
+            shortcuts);
+
+        shortcuts[0] = replacement;
+        shortcuts.Add(replacement);
+
+        Assert.Equal(shortcut, Assert.Single(presentation.Shortcuts));
+
+        var exposedShortcuts =
+            Assert.IsAssignableFrom<IList<ShortcutPresentation>>(presentation.Shortcuts);
+        Assert.Throws<NotSupportedException>(() => exposedShortcuts[0] = replacement);
+        Assert.Null(
+            typeof(GroupPresentation).GetProperty(nameof(GroupPresentation.Shortcuts))!.SetMethod);
+    }
+
+    [Fact]
+    public void LauncherPresentation_ConstructorSnapshotsGroupsAndPreservesSelection()
+    {
+        var selectedGroupId = Guid.NewGuid();
+        var selectedGroup = new GroupPresentation(
+            selectedGroupId,
+            "Selected",
+            "Selected.lnk",
+            [
+                new ShortcutPresentation(
+                    Guid.NewGuid(),
+                    "Target",
+                    @"C:\Apps\Target.exe",
+                    true)
+            ]);
+        var replacementGroup = new GroupPresentation(
+            Guid.NewGuid(),
+            "Replacement",
+            "Replacement.lnk",
+            []);
+        var groups = new List<GroupPresentation> { selectedGroup };
+
+        var presentation = new LauncherPresentation(groups, selectedGroupId);
+
+        groups[0] = replacementGroup;
+        groups.Add(replacementGroup);
+
+        Assert.Equal(selectedGroup, Assert.Single(presentation.Groups));
+        Assert.Equal(selectedGroupId, presentation.SelectedGroupId);
+        Assert.Same(selectedGroup, presentation.SelectedGroup);
+        Assert.True(presentation.HasShortcuts);
+
+        var exposedGroups = Assert.IsAssignableFrom<IList<GroupPresentation>>(presentation.Groups);
+        Assert.Throws<NotSupportedException>(() => exposedGroups[0] = replacementGroup);
+        Assert.Null(
+            typeof(LauncherPresentation).GetProperty(nameof(LauncherPresentation.Groups))!.SetMethod);
+    }
+
+    [Fact]
+    public void Constructors_WhenCollectionArgumentsAreNull_ThrowArgumentNullException()
+    {
+        Assert.Equal(
+            "Shortcuts",
+            Assert.Throws<ArgumentNullException>(
+                () => new GroupPresentation(
+                    Guid.NewGuid(),
+                    "Work",
+                    "Work.lnk",
+                    null!)).ParamName);
+        Assert.Equal(
+            "Groups",
+            Assert.Throws<ArgumentNullException>(
+                () => new LauncherPresentation(null!, Guid.NewGuid())).ParamName);
+    }
+
+    [Fact]
     public void Create_WhenConfigurationIsNull_ThrowsArgumentNullException()
     {
         Assert.Throws<ArgumentNullException>(
