@@ -16,6 +16,7 @@ public interface IGroupStore : IGroupReader
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expectedSource);
-        return BackUpAndResetAsync(cancellationToken);
+        throw new NotSupportedException(
+            "This group store does not support fingerprint-guarded backup and reset.");
     }
 }

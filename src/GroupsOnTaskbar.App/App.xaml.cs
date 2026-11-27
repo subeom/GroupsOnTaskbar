@@ -193,13 +193,18 @@ public partial class App : Application
         var reasonsText = string.Join(
             Environment.NewLine,
             recovery.Reasons.Select(reason => $"• {reason}"));
+        var canBackUpAndReset = recovery.CanBackUpAndReset;
+        var dialogGuidance = canBackUpAndReset
+            ? "Taskbar Groups could not read its settings file. You can back up the unreadable file and start with empty settings, or exit the app."
+            : "Taskbar Groups could not read its settings file. The file must become readable before it can be backed up and reset. Make it readable, then restart the app to reload the settings, or exit the app.";
 
         var dialog = new ContentDialog
         {
             Title = "Settings file cannot be read",
-            PrimaryButtonText = "Back up and reset",
             CloseButtonText = "Exit",
-            DefaultButton = ContentDialogButton.Primary,
+            DefaultButton = canBackUpAndReset
+                ? ContentDialogButton.Primary
+                : ContentDialogButton.Close,
             XamlRoot = _mainWindow.RootHost.XamlRoot,
             Content = new StackPanel
             {
@@ -208,7 +213,7 @@ public partial class App : Application
                 {
                     new TextBlock
                     {
-                        Text = "Taskbar Groups could not read its settings file. You can back up the unreadable file and start with empty settings, or exit the app.",
+                        Text = dialogGuidance,
                         TextWrapping = TextWrapping.WrapWholeWords
                     },
                     new TextBlock
@@ -225,8 +230,13 @@ public partial class App : Application
             }
         };
 
+        if (canBackUpAndReset)
+        {
+            dialog.PrimaryButtonText = "Back up and reset";
+        }
+
         var result = await dialog.ShowAsync();
-        return result == ContentDialogResult.Primary
+        return canBackUpAndReset && result == ContentDialogResult.Primary
             ? await recovery.BackUpAndResetAsync()
             : recovery.Exit();
     }

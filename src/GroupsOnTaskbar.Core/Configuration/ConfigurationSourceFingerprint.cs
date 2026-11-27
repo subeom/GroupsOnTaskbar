@@ -24,4 +24,22 @@ public sealed record ConfigurationSourceFingerprint(long Length, string Sha256He
                 Convert.ToHexString(SHA256.HashData(bytes)),
                 StringComparison.OrdinalIgnoreCase);
     }
+
+    public bool Equals(ConfigurationSourceFingerprint? other)
+    {
+        return ReferenceEquals(this, other)
+            || (other is not null
+                && Length == other.Length
+                && string.Equals(
+                    Sha256Hex,
+                    other.Sha256Hex,
+                    StringComparison.OrdinalIgnoreCase));
+    }
+
+    public override int GetHashCode()
+        => HashCode.Combine(
+            Length,
+            Sha256Hex is null
+                ? 0
+                : StringComparer.OrdinalIgnoreCase.GetHashCode(Sha256Hex));
 }

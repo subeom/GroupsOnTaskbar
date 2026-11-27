@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using GroupsOnTaskbar.Core.Models;
 
 namespace GroupsOnTaskbar.Core.Configuration;
@@ -69,7 +70,7 @@ public enum StartupConfigurationRecoveryChoice
     Exit
 }
 
-public sealed class StartupConfigurationRecovery
+public sealed class StartupConfigurationRecovery : IEquatable<StartupConfigurationRecovery>
 {
     private readonly IGroupStore _groupStore;
 
@@ -81,7 +82,8 @@ public sealed class StartupConfigurationRecovery
     {
         _groupStore = groupStore ?? throw new ArgumentNullException(nameof(groupStore));
         SettingsPath = settingsPath ?? throw new ArgumentNullException(nameof(settingsPath));
-        Reasons = reasons ?? throw new ArgumentNullException(nameof(reasons));
+        ArgumentNullException.ThrowIfNull(reasons);
+        Reasons = Array.AsReadOnly(reasons.ToArray());
         SourceFingerprint = sourceFingerprint;
     }
 
@@ -91,20 +93,61 @@ public sealed class StartupConfigurationRecovery
 
     public ConfigurationSourceFingerprint? SourceFingerprint { get; }
 
+    public bool CanBackUpAndReset => SourceFingerprint is not null;
+
     public async Task<StartupConfigurationRecoveryResult> BackUpAndResetAsync(CancellationToken cancellationToken = default)
     {
-        var backupPath = SourceFingerprint is null
-            ? await _groupStore
-                .BackUpAndResetAsync(cancellationToken)
-                .ConfigureAwait(false)
-            : await _groupStore
-                .BackUpAndResetAsync(SourceFingerprint, cancellationToken)
-                .ConfigureAwait(false);
+        if (SourceFingerprint is null)
+        {
+            throw new InvalidOperationException(
+                "This recovery decision has no source fingerprint, so the settings file cannot be backed up and reset. Make the file readable, then restart the app to reload it.");
+        }
+
+        var backupPath = await _groupStore
+            .BackUpAndResetAsync(SourceFingerprint, cancellationToken)
+            .ConfigureAwait(false);
         return StartupConfigurationRecoveryResult.FromBackUpAndReset(LauncherConfiguration.Empty, backupPath);
     }
 
     public StartupConfigurationRecoveryResult Exit()
         => StartupConfigurationRecoveryResult.FromExit();
+
+    public bool Equals(StartupConfigurationRecovery? other)
+    {
+        return ReferenceEquals(this, other)
+            || (other is not null
+                && ReferenceEquals(_groupStore, other._groupStore)
+                && string.Equals(SettingsPath, other.SettingsPath, StringComparison.Ordinal)
+                && Reasons.SequenceEqual(other.Reasons, StringComparer.Ordinal)
+                && SourceFingerprint == other.SourceFingerprint);
+    }
+
+    public override bool Equals(object? obj)
+        => Equals(obj as StartupConfigurationRecovery);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(RuntimeHelpers.GetHashCode(_groupStore));
+        hash.Add(SettingsPath, StringComparer.Ordinal);
+        foreach (var reason in Reasons)
+        {
+            hash.Add(reason, StringComparer.Ordinal);
+        }
+
+        hash.Add(SourceFingerprint);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(
+        StartupConfigurationRecovery? left,
+        StartupConfigurationRecovery? right)
+        => left?.Equals(right) ?? right is null;
+
+    public static bool operator !=(
+        StartupConfigurationRecovery? left,
+        StartupConfigurationRecovery? right)
+        => !(left == right);
 }
 
 public sealed class StartupConfigurationRecoveryResult

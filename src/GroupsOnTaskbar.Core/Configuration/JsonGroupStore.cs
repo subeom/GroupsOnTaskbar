@@ -44,6 +44,7 @@ public sealed class JsonGroupStore : IGroupStore
 
         _settingsPath = Path.GetFullPath(Path.Combine(rootPath, SettingsFileName));
         _rootPath = Path.GetDirectoryName(_settingsPath)!;
+        // This sibling file is the supported cross-process writer protocol for every JsonGroupStore.
         _writerLeasePath = _settingsPath + ".lock";
         _timeProvider = timeProvider ?? TimeProvider.System;
         _testHooks = testHooks;

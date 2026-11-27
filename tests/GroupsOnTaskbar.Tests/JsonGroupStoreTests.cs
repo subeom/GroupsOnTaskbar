@@ -311,7 +311,7 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
-    public async Task BackUpAndResetAsync_WhenSourceChangesInBeforeMove_AbortsAndCleansTemporaryFile()
+    public async Task BackUpAndResetAsync_WhenSourceChangesAtResetMoveAfterBackupVerification_AbortsAndCleansTemporaryFile()
     {
         using var temporaryDirectory = new TemporaryDirectory();
         var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
@@ -323,6 +323,8 @@ public sealed class JsonGroupStoreTests
         await File.WriteAllBytesAsync(settingsPath, originalBytes);
         var settingsMoveEntered = false;
         var temporaryBytesWereWritten = false;
+        var backupExistedAtResetMove = false;
+        var backupHashWasValidAtResetMove = false;
         var hooks = new JsonGroupStoreTestHooks
         {
             BeforeMove = (candidatePath, destinationPath) =>
@@ -338,6 +340,10 @@ public sealed class JsonGroupStoreTests
                 settingsMoveEntered = true;
                 temporaryBytesWereWritten =
                     File.Exists(candidatePath) && File.ReadAllBytes(candidatePath).LongLength > 0;
+                backupExistedAtResetMove = File.Exists(backupPath);
+                backupHashWasValidAtResetMove =
+                    backupExistedAtResetMove
+                    && Sha256(File.ReadAllBytes(backupPath)) == Sha256(originalBytes);
                 File.WriteAllBytes(settingsPath, newerBytes);
             }
         };
@@ -347,10 +353,13 @@ public sealed class JsonGroupStoreTests
             hooks);
 
         var exception = await Assert.ThrowsAsync<IOException>(
-            () => store.BackUpAndResetAsync());
+            () => store.BackUpAndResetAsync(
+                ConfigurationSourceFingerprint.Create(originalBytes)));
 
         Assert.True(settingsMoveEntered);
         Assert.True(temporaryBytesWereWritten);
+        Assert.True(backupExistedAtResetMove);
+        Assert.True(backupHashWasValidAtResetMove);
         Assert.Contains("changed", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
         Assert.Equal(newerBytes, await File.ReadAllBytesAsync(settingsPath));

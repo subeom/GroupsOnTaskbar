@@ -72,9 +72,15 @@ public sealed class StartupConfigurationLoaderTests
     public async Task LoadAsync_WhenStoreRequiresRecovery_RequiresExplicitDecision(
         ConfigurationLoadKind kind)
     {
+        var sourceFingerprint = kind == ConfigurationLoadKind.Unreadable
+            ? null
+            : ConfigurationSourceFingerprint.Create("invalid"u8.ToArray());
         var store = new StubGroupStore
         {
-            LoadStateResult = State(kind, reasons: ["document: invalid configuration."])
+            LoadStateResult = State(
+                kind,
+                reasons: ["document: invalid configuration."],
+                sourceFingerprint: sourceFingerprint)
         };
         var loader = new StartupConfigurationLoader(store);
 
@@ -85,6 +91,7 @@ public sealed class StartupConfigurationLoaderTests
         Assert.NotNull(result.Recovery);
         Assert.Equal(store.LoadStateResult.SettingsPath, result.Recovery.SettingsPath);
         Assert.Equal(store.LoadStateResult.Reasons, result.Recovery.Reasons);
+        Assert.Equal(sourceFingerprint is not null, result.Recovery.CanBackUpAndReset);
         Assert.Equal(0, store.BackUpAndResetCallCount);
         Assert.Equal(0, store.SaveCallCount);
     }
@@ -109,14 +116,74 @@ public sealed class StartupConfigurationLoaderTests
         Assert.Equal(StartupConfigurationLoadStatus.RequiresDecision, result.Status);
         Assert.NotNull(result.Recovery);
         Assert.Same(sourceFingerprint, result.Recovery.SourceFingerprint);
+        Assert.True(result.Recovery.CanBackUpAndReset);
         Assert.Equal(0, store.BackUpAndResetCallCount);
+        Assert.Equal(0, store.FingerprintBackUpAndResetCallCount);
 
         var recoveryResult = await result.Recovery!.BackUpAndResetAsync();
 
         Assert.Equal(StartupConfigurationRecoveryChoice.BackUpAndReset, recoveryResult.Choice);
         Assert.Equivalent(LauncherConfiguration.Empty, recoveryResult.Configuration);
         Assert.Equal(store.BackupPath, recoveryResult.BackupPath);
-        Assert.Equal(1, store.BackUpAndResetCallCount);
+        Assert.Equal(0, store.BackUpAndResetCallCount);
+        Assert.Equal(1, store.FingerprintBackUpAndResetCallCount);
+        Assert.Same(sourceFingerprint, store.LastExpectedSource);
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenRecoveryHasNoFingerprint_ThrowsWithoutResetting()
+    {
+        var store = new StubGroupStore
+        {
+            LoadStateResult = State(
+                ConfigurationLoadKind.Unreadable,
+                reasons: ["settings: Access to the path is denied."])
+        };
+        var loader = new StartupConfigurationLoader(store);
+        var loadResult = await loader.LoadAsync();
+
+        Assert.NotNull(loadResult.Recovery);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => loadResult.Recovery!.BackUpAndResetAsync());
+
+        Assert.Contains("source fingerprint", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, store.BackUpAndResetCallCount);
+        Assert.Equal(0, store.FingerprintBackUpAndResetCallCount);
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenFingerprintOverloadIsOmitted_ThrowsNotSupportedWithoutResetting()
+    {
+        var store = new LegacyGroupStore();
+        var fingerprint = ConfigurationSourceFingerprint.Create("corrupt"u8.ToArray());
+
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(
+            () => ((IGroupStore)store).BackUpAndResetAsync(fingerprint));
+
+        Assert.Contains(
+            "fingerprint",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, store.BackUpAndResetCallCount);
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenLegacyGroupStoreOnlyImplementsPreTask9Members_ReturnsLoaded()
+    {
+        var expectedConfiguration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "Legacy", 0, [])]);
+        var store = new LegacyGroupStore(expectedConfiguration);
+
+        var state = await ((IGroupReader)store).LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, state.Kind);
+        Assert.Same(expectedConfiguration, state.Configuration);
+        Assert.Equal(string.Empty, state.SettingsPath);
+        Assert.Empty(state.Reasons);
+        Assert.Null(state.SourceFingerprint);
+        Assert.Equal(1, store.LoadCallCount);
     }
 
     [Fact]
@@ -159,6 +226,60 @@ public sealed class StartupConfigurationLoaderTests
             reasons ?? [],
             sourceFingerprint);
 
+    [Fact]
+    public void ConfigurationLoadState_EqualityUsesReasonContentsAndSnapshotsMutableInput()
+    {
+        var originalReasons = new List<string> { "first" };
+        var first = State(ConfigurationLoadKind.Corrupt, reasons: originalReasons);
+        var second = State(
+            ConfigurationLoadKind.Corrupt,
+            reasons: new[] { "first" });
+
+        originalReasons.Add("second");
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.Single(first.Reasons);
+        Assert.Equal("first", first.Reasons[0]);
+    }
+
+    [Fact]
+    public void ConfigurationSourceFingerprint_EqualityIgnoresHexCasing()
+    {
+        var first = ConfigurationSourceFingerprint.Create("source"u8.ToArray());
+        var second = new ConfigurationSourceFingerprint(
+            first.Length,
+            first.Sha256Hex.ToLowerInvariant());
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+    }
+
+    [Fact]
+    public void StartupConfigurationRecovery_EqualityUsesCapturedValuesAndSnapshotsReasons()
+    {
+        var store = new StubGroupStore();
+        var reasons = new List<string> { "invalid" };
+        var sourceFingerprint = ConfigurationSourceFingerprint.Create("source"u8.ToArray());
+        var first = new StartupConfigurationRecovery(
+            store,
+            "settings.json",
+            reasons,
+            sourceFingerprint);
+        var second = new StartupConfigurationRecovery(
+            store,
+            "settings.json",
+            new[] { "invalid" },
+            sourceFingerprint);
+
+        reasons.Add("changed");
+
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.Single(first.Reasons);
+        Assert.Equal("invalid", first.Reasons[0]);
+    }
+
     private sealed class StubGroupStore : IGroupStore
     {
         public ConfigurationLoadState LoadStateResult { get; init; } =
@@ -174,10 +295,23 @@ public sealed class StartupConfigurationLoaderTests
 
         public int BackUpAndResetCallCount { get; private set; }
 
+        public int FingerprintBackUpAndResetCallCount { get; private set; }
+
+        public ConfigurationSourceFingerprint? LastExpectedSource { get; private set; }
+
         public Task<string> BackUpAndResetAsync(
             CancellationToken cancellationToken = default)
         {
             BackUpAndResetCallCount++;
+            return Task.FromResult(BackupPath);
+        }
+
+        public Task<string> BackUpAndResetAsync(
+            ConfigurationSourceFingerprint expectedSource,
+            CancellationToken cancellationToken = default)
+        {
+            FingerprintBackUpAndResetCallCount++;
+            LastExpectedSource = expectedSource;
             return Task.FromResult(BackupPath);
         }
 
@@ -201,6 +335,32 @@ public sealed class StartupConfigurationLoaderTests
         {
             SaveCallCount++;
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class LegacyGroupStore(
+        LauncherConfiguration? configuration = null) : IGroupStore
+    {
+        public int BackUpAndResetCallCount { get; private set; }
+
+        public int LoadCallCount { get; private set; }
+
+        public Task<LauncherConfiguration> LoadAsync(CancellationToken cancellationToken = default)
+        {
+            LoadCallCount++;
+            return Task.FromResult(configuration ?? LauncherConfiguration.Empty);
+        }
+
+        public Task SaveAsync(
+            LauncherConfiguration configuration,
+            CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<string> BackUpAndResetAsync(
+            CancellationToken cancellationToken = default)
+        {
+            BackUpAndResetCallCount++;
+            return Task.FromResult("backup.json");
         }
     }
 }
