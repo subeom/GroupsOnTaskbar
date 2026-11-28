@@ -79,23 +79,15 @@ public sealed class JsonGroupStore : IGroupStore
     public async Task<ConfigurationLoadState> LoadStateAsync(
         CancellationToken cancellationToken = default)
     {
-        try
-        {
-            Directory.CreateDirectory(_rootPath);
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
-            return State(
-                ConfigurationLoadKind.Unreadable,
-                reasons: [exception.Message]);
-        }
-
         FileStream writerLease;
         try
         {
             writerLease = await AcquireWriterLeaseAsync(cancellationToken)
                 .ConfigureAwait(false);
+        }
+        catch (DirectoryNotFoundException exception)
+        {
+            return MissingOrUnreadableRoot(exception);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)

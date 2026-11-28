@@ -36,6 +36,23 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task LoadStateAsync_WhenRootDoesNotExist_ReturnsMissingWithoutCreatingIt()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var rootPath = Path.Combine(temporaryDirectory.Path, "missing-root");
+        var store = new JsonGroupStore(rootPath);
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Missing, state.Kind);
+        Assert.Null(state.Configuration);
+        Assert.Equal(
+            Path.Combine(rootPath, JsonGroupStore.SettingsFileName),
+            state.SettingsPath);
+        Assert.False(Directory.Exists(rootPath));
+    }
+
+    [Fact]
     public async Task SaveAsync_ThenLoadAsync_RoundTripsNormalizedConfiguration()
     {
         using var temporaryDirectory = new TemporaryDirectory();

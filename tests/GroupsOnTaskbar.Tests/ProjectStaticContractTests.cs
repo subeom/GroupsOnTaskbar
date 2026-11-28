@@ -101,6 +101,19 @@ public sealed class ProjectStaticContractTests
     public void App_project_copies_its_assets_as_loose_content()
     {
         var document = LoadAppProject();
+        var applicationIcon = Assert.Single(
+                document.Descendants("ApplicationIcon"))
+            .Value.Trim()
+            .Replace('\\', '/');
+
+        Assert.Equal("Assets/AppIcon.ico", applicationIcon);
+        Assert.True(
+            File.Exists(RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                applicationIcon)),
+            $"The configured application icon was not found: {applicationIcon}");
+
         var contentItems = document
             .Descendants("Content")
             .Select(element => (
@@ -178,25 +191,10 @@ public sealed class ProjectStaticContractTests
         Assert.Matches(
             @"Path\.Combine\s*\(\s*[^,]+,\s*""GroupsOnTaskbar""\s*\)",
             source);
-
-        var createRoot = source.IndexOf(
-            "Directory.CreateDirectory(dataRoot)",
+        Assert.DoesNotContain(
+            "Directory.CreateDirectory",
+            source,
             StringComparison.Ordinal);
-        var createLogger = source.IndexOf(
-            "new LocalFileLogger(dataRoot)",
-            StringComparison.Ordinal);
-        var createStore = source.IndexOf(
-            "new JsonGroupStore(dataRoot)",
-            StringComparison.Ordinal);
-        var createIcons = source.IndexOf(
-            "new ShortcutIconService(dataRoot",
-            StringComparison.Ordinal);
-        Assert.True(
-            createRoot >= 0
-            && createRoot < createLogger
-            && createRoot < createStore
-            && createRoot < createIcons,
-            "The data root must be created before its services are constructed.");
     }
 
     [Fact]
@@ -344,7 +342,7 @@ public sealed class ProjectStaticContractTests
         var requiredCommands = new[]
         {
             "dotnet restore GroupsOnTaskbar.sln",
-            "dotnet build GroupsOnTaskbar.sln -c Release",
+            "dotnet build GroupsOnTaskbar.sln -c Release -p:Platform=x64",
             "dotnet test tests/GroupsOnTaskbar.Tests/GroupsOnTaskbar.Tests.csproj -c Release",
             "dotnet publish src/GroupsOnTaskbar.App/GroupsOnTaskbar.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:Platform=x64 -o artifacts/publish/win-x64",
             "artifacts\\publish\\win-x64\\GroupsOnTaskbar.App.exe",
@@ -365,6 +363,17 @@ public sealed class ProjectStaticContractTests
                 value,
                 acceptance,
                 StringComparison.Ordinal));
+
+        Assert.All(
+            [readme, acceptance],
+            contents => Assert.DoesNotContain(
+                contents
+                    .Split(["\r\n", "\n"], StringSplitOptions.None)
+                    .Select(line => line.Trim()),
+                line => string.Equals(
+                    line,
+                    "dotnet build GroupsOnTaskbar.sln -c Release",
+                    StringComparison.Ordinal)));
 
         var removedTerms = new[]
         {

@@ -8,7 +8,7 @@ Run these checks on a Windows 11 x64 desktop with the .NET 10 SDK installed.
 
    ```powershell
    dotnet restore GroupsOnTaskbar.sln
-   dotnet build GroupsOnTaskbar.sln -c Release
+   dotnet build GroupsOnTaskbar.sln -c Release -p:Platform=x64
    dotnet test tests/GroupsOnTaskbar.Tests/GroupsOnTaskbar.Tests.csproj -c Release
    ```
 

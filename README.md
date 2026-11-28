@@ -17,7 +17,7 @@ From the repository root:
 
 ```powershell
 dotnet restore GroupsOnTaskbar.sln
-dotnet build GroupsOnTaskbar.sln -c Release
+dotnet build GroupsOnTaskbar.sln -c Release -p:Platform=x64
 dotnet test tests/GroupsOnTaskbar.Tests/GroupsOnTaskbar.Tests.csproj -c Release
 dotnet publish src/GroupsOnTaskbar.App/GroupsOnTaskbar.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:Platform=x64 -o artifacts/publish/win-x64
 ```

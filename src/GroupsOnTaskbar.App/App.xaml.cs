@@ -55,8 +55,6 @@ public partial class App : Application
         }
 
         var dataRoot = GetUnpackagedDataRoot();
-        Directory.CreateDirectory(dataRoot);
-
         _logger = new LocalFileLogger(dataRoot);
         _groupStore = new JsonGroupStore(dataRoot);
         _startupConfigurationLoader = new StartupConfigurationLoader(_groupStore);
