@@ -1,0 +1,244 @@
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
+namespace GroupsOnTaskbar.Tests;
+
+public sealed class ProjectStaticContractTests
+{
+    [Fact]
+    public void App_project_is_unpackaged_self_contained_x64()
+    {
+        var document = LoadAppProject();
+        var expectedProperties = new Dictionary<string, string>
+        {
+            ["OutputType"] = "WinExe",
+            ["TargetFramework"] = "net10.0-windows10.0.26100.0",
+            ["TargetPlatformMinVersion"] = "10.0.22000.0",
+            ["RootNamespace"] = "GroupsOnTaskbar_App",
+            ["ApplicationManifest"] = "app.manifest",
+            ["Platforms"] = "x64",
+            ["RuntimeIdentifier"] = "win-x64",
+            ["UseWinUI"] = "true",
+            ["WindowsPackageType"] = "None",
+            ["WindowsAppSDKSelfContained"] = "true",
+            ["SelfContained"] = "true",
+            ["PublishSingleFile"] = "false",
+            ["Nullable"] = "enable",
+            ["ImplicitUsings"] = "enable"
+        };
+
+        foreach (var (name, expectedValue) in expectedProperties)
+        {
+            Assert.Equal(
+                expectedValue,
+                Assert.Single(document.Descendants(name)).Value.Trim(),
+                ignoreCase: false);
+        }
+
+        Assert.Contains(
+            "DISABLE_XAML_GENERATED_MAIN",
+            Assert.Single(document.Descendants("DefineConstants")).Value,
+            StringComparison.Ordinal);
+
+        var propertyNames = document
+            .Descendants()
+            .Where(element => element.Parent?.Name.LocalName == "PropertyGroup")
+            .Select(element => element.Name.LocalName)
+            .ToHashSet(StringComparer.Ordinal);
+        var removedPackageProperties = new[]
+        {
+            "EnableMsixTooling",
+            "HasPackageAndPublishMenu",
+            "HasPackageAndPublishMenuAddedByProject",
+            "PublishProfile",
+            "PublishReadyToRun",
+            "PublishTrimmed",
+            "GenerateAppxPackageOnBuild",
+            "AppxPackageSigningEnabled",
+            "PackageCertificateThumbprint"
+        };
+        Assert.DoesNotContain(
+            propertyNames,
+            propertyName => removedPackageProperties.Contains(
+                propertyName,
+                StringComparer.Ordinal));
+        Assert.DoesNotContain(
+            document.Descendants("ProjectCapability"),
+            node => string.Equals(
+                (string?)node.Attribute("Include"),
+                "Msix",
+                StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void App_project_uses_only_the_unpackaged_Windows_packages()
+    {
+        var document = LoadAppProject();
+        var packageReferences = document
+            .Descendants("PackageReference")
+            .Select(element => (
+                Name: (string?)element.Attribute("Include"),
+                Version: (string?)element.Attribute("Version")))
+            .OrderBy(reference => reference.Name, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(
+            [
+                ("Microsoft.Windows.SDK.BuildTools", "10.0.26100.7705"),
+                ("Microsoft.WindowsAppSDK", "2.4.0")
+            ],
+            packageReferences);
+        Assert.Contains(
+            document.Descendants("ProjectReference"),
+            element => string.Equals(
+                (string?)element.Attribute("Include"),
+                @"..\GroupsOnTaskbar.Core\GroupsOnTaskbar.Core.csproj",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void App_project_copies_its_assets_as_loose_content()
+    {
+        var document = LoadAppProject();
+        var contentItems = document
+            .Descendants("Content")
+            .Select(element => (
+                Element: element,
+                Include: ((string?)element.Attribute("Include") ?? string.Empty)
+                    .Replace('\\', '/')))
+            .Where(item => item.Include.StartsWith(
+                "Assets/",
+                StringComparison.Ordinal))
+            .ToArray();
+        var expectedAssets = new[]
+        {
+            "Assets/AppIcon.ico",
+            "Assets/LockScreenLogo.scale-200.png",
+            "Assets/SplashScreen.scale-200.png",
+            "Assets/Square150x150Logo.scale-200.png",
+            "Assets/Square44x44Logo.scale-200.png",
+            "Assets/Square44x44Logo.targetsize-24_altform-unplated.png",
+            "Assets/Square44x44Logo.targetsize-48_altform-lightunplated.png",
+            "Assets/StoreLogo.png",
+            "Assets/Wide310x150Logo.scale-200.png"
+        };
+
+        Assert.All(
+            expectedAssets,
+            asset => Assert.Contains(
+                contentItems,
+                item => string.Equals(
+                    item.Include,
+                    asset,
+                    StringComparison.Ordinal)));
+        Assert.All(
+            contentItems,
+            item =>
+            {
+                Assert.Equal(
+                    "PreserveNewest",
+                    GetItemMetadata(
+                        item.Element,
+                        "CopyToOutputDirectory"));
+                Assert.Equal(
+                    "PreserveNewest",
+                    GetItemMetadata(
+                        item.Element,
+                        "CopyToPublishDirectory"));
+            });
+    }
+
+    [Fact]
+    public void Removed_MSIX_artifacts_are_not_required()
+    {
+        Assert.False(File.Exists(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Package.appxmanifest")));
+        Assert.False(File.Exists(RepositoryPathLocator.Get(
+            "scripts",
+            "New-DevelopmentPackage.ps1")));
+    }
+
+    [Fact]
+    public void Solution_maps_the_App_only_to_x64()
+    {
+        var solutionPath = RepositoryPathLocator.Get("GroupsOnTaskbar.sln");
+        var lines = File.ReadAllLines(solutionPath);
+        var projectLine = Assert.Single(
+            lines,
+            line => line.Contains(
+                @"src\GroupsOnTaskbar.App\GroupsOnTaskbar.App.csproj",
+                StringComparison.Ordinal));
+        var match = Regex.Match(
+            projectLine,
+            @"Project\(""[^""]+""\)\s*=\s*""GroupsOnTaskbar\.App"",\s*""[^""]+"",\s*""\{(?<guid>[0-9A-Fa-f-]+)\}""",
+            RegexOptions.CultureInvariant);
+        Assert.True(match.Success, "The App project GUID was not found.");
+
+        var projectPrefix = $"{{{match.Groups["guid"].Value}}}.";
+        var appMappings = lines
+            .Select(line => line.Trim())
+            .Where(line => line.StartsWith(
+                projectPrefix,
+                StringComparison.Ordinal))
+            .OrderBy(line => line, StringComparer.Ordinal)
+            .ToArray();
+        var expectedMappings = new[]
+        {
+            $"{{{match.Groups["guid"].Value}}}.Debug|x64.ActiveCfg = Debug|x64",
+            $"{{{match.Groups["guid"].Value}}}.Debug|x64.Build.0 = Debug|x64",
+            $"{{{match.Groups["guid"].Value}}}.Release|x64.ActiveCfg = Release|x64",
+            $"{{{match.Groups["guid"].Value}}}.Release|x64.Build.0 = Release|x64"
+        }.OrderBy(line => line, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(expectedMappings, appMappings);
+    }
+
+    [Fact]
+    public void App_manifest_preserves_Windows_compatibility_and_DPI_awareness()
+    {
+        var manifest = XDocument.Load(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "app.manifest"));
+        XNamespace assembly = "urn:schemas-microsoft-com:asm.v1";
+        XNamespace compatibility =
+            "urn:schemas-microsoft-com:compatibility.v1";
+        XNamespace windowsSettings =
+            "http://schemas.microsoft.com/SMI/2016/WindowsSettings";
+
+        Assert.Contains(
+            manifest.Descendants(compatibility + "supportedOS"),
+            element => string.Equals(
+                (string?)element.Attribute("Id"),
+                "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",
+                StringComparison.OrdinalIgnoreCase));
+        Assert.Single(
+            manifest.Descendants(assembly + "assemblyIdentity"),
+            element => string.Equals(
+                (string?)element.Attribute("name"),
+                "Microsoft.Windows.Common-Controls",
+                StringComparison.Ordinal)
+                && string.Equals(
+                    (string?)element.Attribute("version"),
+                    "6.0.0.0",
+                    StringComparison.Ordinal));
+        Assert.Equal(
+            "PerMonitorV2",
+            Assert.Single(
+                manifest.Descendants(windowsSettings + "dpiAwareness"))
+                .Value.Trim());
+    }
+
+    private static XDocument LoadAppProject() =>
+        XDocument.Load(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "GroupsOnTaskbar.App.csproj"));
+
+    private static string? GetItemMetadata(XElement element, string name) =>
+        (string?)element.Attribute(name)
+        ?? element.Element(name)?.Value.Trim();
+}
