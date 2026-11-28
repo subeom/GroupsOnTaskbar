@@ -34,6 +34,37 @@ public sealed class OpenManagerRoutingTests
     }
 
     [Fact]
+    public void Launcher_Manager_request_uses_fresh_state_aware_callback()
+    {
+        var source = ReadAppSource();
+        var launcherCreation = GetRange(
+            source,
+            "_launcherWindowController = new LauncherWindowController(",
+            "_managerWindowController = new ManagerWindowController(");
+        var openManager = GetRange(
+            source,
+            "private async Task OpenManagerAsync()",
+            "private async Task ReconcileManagerEntriesAsync");
+
+        Assert.Contains(
+            "() => _ = OpenManagerAsync()",
+            launcherCreation,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "_managerWindowController?.Open()",
+            launcherCreation,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "state = await _groupStore.LoadStateAsync();",
+            openManager,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_managerWindowController.Open(state);",
+            openManager,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Usable_manager_states_reconcile_without_reloading_config()
     {
         var source = ReadAppSource();

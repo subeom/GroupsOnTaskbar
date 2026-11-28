@@ -18,6 +18,7 @@ public sealed class ManagerWindowController
     private readonly Func<EntryShortcutSyncResult[]> _getStartupEntryRepairResults;
     private readonly Action _clearStartupEntryRepairResults;
     private readonly Func<LauncherConfiguration, Task> _applySavedConfigurationAsync;
+    private readonly Func<Guid, Task<ManagerCommandResult>> _previewFanAsync;
     private readonly IAppLogger? _logger;
     private ManagerWindow? _managerWindow;
 
@@ -29,6 +30,7 @@ public sealed class ManagerWindowController
         Func<EntryShortcutSyncResult[]> getStartupEntryRepairResults,
         Action clearStartupEntryRepairResults,
         Func<LauncherConfiguration, Task> applySavedConfigurationAsync,
+        Func<Guid, Task<ManagerCommandResult>> previewFanAsync,
         IAppLogger? logger = null)
     {
         _launcherWindowController = launcherWindowController
@@ -51,6 +53,8 @@ public sealed class ManagerWindowController
         _applySavedConfigurationAsync = applySavedConfigurationAsync
             ?? throw new ArgumentNullException(
                 nameof(applySavedConfigurationAsync));
+        _previewFanAsync = previewFanAsync
+            ?? throw new ArgumentNullException(nameof(previewFanAsync));
         _logger = logger;
     }
 
@@ -116,6 +120,7 @@ public sealed class ManagerWindowController
             var window = new ManagerWindow(viewModel);
             window.SaveCompletedAsync =
                 args => OnSaveCompletedAsync(window, args);
+            window.PreviewFanHandlerAsync = _previewFanAsync;
             window.RepairEntryHandlerAsync =
                 window.RepairEntriesAsync;
             window.OpenEntryFolderHandlerAsync =

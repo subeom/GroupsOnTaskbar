@@ -145,6 +145,126 @@ public sealed class ManagerStateSourceContractTests
             StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Manager_preview_handler_is_required_and_wired()
+    {
+        var controllerSource = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "Windows",
+                "ManagerWindowController.cs"));
+        var constructor = GetRange(
+            controllerSource,
+            "public ManagerWindowController(",
+            "public void Open()");
+        var windowWiring = GetRange(
+            controllerSource,
+            "var window = new ManagerWindow(viewModel);",
+            "window.CancelRequested +=");
+        var appSource = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "App.xaml.cs"));
+        var managerConstruction = GetRange(
+            appSource,
+            "_managerWindowController = new ManagerWindowController(",
+            "_mainWindow.AppWindow.Hide();");
+
+        Assert.Contains(
+            "Func<Guid, Task<ManagerCommandResult>> previewFanAsync,",
+            constructor,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_previewFanAsync = previewFanAsync",
+            constructor,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "window.PreviewFanHandlerAsync = _previewFanAsync;",
+            windowWiring,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "PreviewGroupFanAsync,",
+            managerConstruction,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void App_group_preview_uses_existing_entry_host_flow_without_waiting()
+    {
+        var source = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "App.xaml.cs"));
+        var preview = GetRange(
+            source,
+            "private async Task<ManagerCommandResult> PreviewGroupFanAsync(",
+            "private async Task ToggleLauncherAsync");
+
+        Assert.Contains(
+            "groupId == Guid.Empty",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Environment.ProcessPath",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Path.GetDirectoryName(executablePath)",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Directory.Exists(workingDirectory)",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "UseShellExecute = true",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "FileName = executablePath",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Arguments = $\"--group {groupId:D}\"",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "WorkingDirectory = workingDirectory",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Process.Start(startInfo)",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "process is null",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"Group fan preview request was accepted.\"",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "catch (Exception exception)",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "exception);",
+            preview,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "WaitForExit",
+            preview,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "_logger",
+            preview,
+            StringComparison.Ordinal);
+    }
+
     private static string GetRange(
         string source,
         string startText,

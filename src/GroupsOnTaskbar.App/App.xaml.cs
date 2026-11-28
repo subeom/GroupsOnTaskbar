@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using GroupsOnTaskbar.App.Activation;
 using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.App.ViewModels;
@@ -105,7 +106,7 @@ public partial class App : Application
         _launcherWindowController = new LauncherWindowController(
             _mainWindow,
             launchService,
-            () => _managerWindowController?.Open(),
+            () => _ = OpenManagerAsync(),
             _logger);
         _managerWindowController = new ManagerWindowController(
             _launcherWindowController,
@@ -115,6 +116,7 @@ public partial class App : Application
             () => _startupEntryRepairResults,
             () => _startupEntryRepairResults = [],
             async configuration => _ = await LoadLauncherConfigurationAsync(configuration),
+            PreviewGroupFanAsync,
             _logger);
         _mainWindow.AppWindow.Hide();
 
@@ -363,6 +365,55 @@ public partial class App : Application
 
         _managerWindowController!.OpenRuntimeUnavailable(
             "Taskbar Groups could not inspect the current settings state. Review the application log, then restart the Manager.");
+    }
+
+    private async Task<ManagerCommandResult> PreviewGroupFanAsync(
+        Guid groupId)
+    {
+        if (groupId == Guid.Empty)
+        {
+            return ManagerCommandResult.Failed(
+                "A valid group is required to preview its fan.");
+        }
+
+        var executablePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(executablePath))
+        {
+            return ManagerCommandResult.Failed(
+                "The group fan preview could not find the Taskbar Groups executable.");
+        }
+
+        var workingDirectory = Path.GetDirectoryName(executablePath);
+        if (string.IsNullOrWhiteSpace(workingDirectory)
+            || !Directory.Exists(workingDirectory))
+        {
+            return ManagerCommandResult.Failed(
+                "The group fan preview could not find the Taskbar Groups installation folder.");
+        }
+
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executablePath,
+            Arguments = $"--group {groupId:D}",
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = true
+        };
+        try
+        {
+            using var process = await Task.FromResult(
+                Process.Start(startInfo));
+            return process is null
+                ? ManagerCommandResult.Failed(
+                    "The group fan preview request could not be started.")
+                : ManagerCommandResult.Succeeded(
+                    "Group fan preview request was accepted.");
+        }
+        catch (Exception exception)
+        {
+            return ManagerCommandResult.Failed(
+                "The group fan preview could not be opened.",
+                exception);
+        }
     }
 
     private async Task ToggleLauncherAsync(Guid? requestedGroupId = null)
