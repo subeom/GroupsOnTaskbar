@@ -65,5 +65,8 @@ Run these checks on a Windows 11 x64 desktop with the .NET 10 SDK installed.
 - [ ] Making the settings file unreadable (for example by denying access) shows
       "Settings could not be opened" and exits without overwriting the file.
 
-Settings and logs live under
-`%LOCALAPPDATA%\GroupsOnTaskbar\`.
+Taskbar Groups stores per-user local data under:
+
+- Configuration: `%LOCALAPPDATA%\GroupsOnTaskbar\settings-v1.json`
+- Current log: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.log`
+- Previous log: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.previous.log`

@@ -343,17 +343,27 @@ public sealed class ProjectStaticContractTests
         var combinedDocumentation = readme + Environment.NewLine + acceptance;
         var requiredCommands = new[]
         {
-            "dotnet publish src/GroupsOnTaskbar.App/GroupsOnTaskbar.App.csproj",
+            "dotnet restore GroupsOnTaskbar.sln",
+            "dotnet build GroupsOnTaskbar.sln -c Release",
+            "dotnet test tests/GroupsOnTaskbar.Tests/GroupsOnTaskbar.Tests.csproj -c Release",
+            "dotnet publish src/GroupsOnTaskbar.App/GroupsOnTaskbar.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:Platform=x64 -o artifacts/publish/win-x64",
             "artifacts\\publish\\win-x64\\GroupsOnTaskbar.App.exe",
             @"%LOCALAPPDATA%\GroupsOnTaskbar\settings-v1.json",
-            @"%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.log"
+            @"%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.log",
+            @"%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.previous.log"
         };
 
         Assert.All(
             requiredCommands,
             value => Assert.Contains(
                 value,
-                combinedDocumentation,
+                readme,
+                StringComparison.Ordinal));
+        Assert.All(
+            requiredCommands,
+            value => Assert.Contains(
+                value,
+                acceptance,
                 StringComparison.Ordinal));
 
         var removedTerms = new[]
