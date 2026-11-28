@@ -14,7 +14,7 @@ public sealed class ShortcutIconStaticContractTests
             "IconExtractionResult ExtractIconPixels(",
             StringComparison.Ordinal);
         var methodEnd = source.IndexOf(
-            "private static byte[]? ExtractExplicitLinkIcon(",
+            "private static IconSourceDescriptor DescribeExplicitLinkIcon(",
             methodStart,
             StringComparison.Ordinal);
         Assert.True(methodStart >= 0 && methodEnd > methodStart);
@@ -23,20 +23,33 @@ public sealed class ShortcutIconStaticContractTests
             "_iconExtractor.ExtractExplicitLinkIcon(",
             StringComparison.Ordinal);
         Assert.True(explicitCall >= 0);
-        var resolvedCall = method.IndexOf(
+        var freshCall = method.IndexOf(
             "_iconExtractor.ExtractShellIcon(",
             explicitCall,
             StringComparison.Ordinal);
-        Assert.True(resolvedCall > explicitCall);
+        Assert.True(freshCall > explicitCall);
+        var fallbackCall = method.IndexOf(
+            "_iconExtractor.ExtractShellIcon(",
+            freshCall + 1,
+            StringComparison.Ordinal);
+        Assert.True(fallbackCall > freshCall);
         var originalCall = method.IndexOf(
             "_iconExtractor.ExtractShellIcon(",
-            resolvedCall + 1,
+            fallbackCall + 1,
             StringComparison.Ordinal);
 
-        Assert.True(originalCall > resolvedCall);
+        Assert.True(originalCall > fallbackCall);
         Assert.Contains(
-            "resolvedTargetPath,",
-            method.AsSpan(resolvedCall, originalCall - resolvedCall).ToString(),
+            "freshResolvedTargetPath,",
+            method.AsSpan(
+                freshCall,
+                fallbackCall - freshCall).ToString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "fallbackResolvedTargetPath,",
+            method.AsSpan(
+                fallbackCall,
+                originalCall - fallbackCall).ToString(),
             StringComparison.Ordinal);
         Assert.Contains(
             "normalizedPath,",
@@ -62,6 +75,10 @@ public sealed class ShortcutIconStaticContractTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
+            "\"shell-image-v4\"",
+            source,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
             "\"shell-image-v3\"",
             source,
             StringComparison.Ordinal);
@@ -69,11 +86,79 @@ public sealed class ShortcutIconStaticContractTests
             "\"shell-image-v2\"",
             source,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "internal sealed record IconSourceDescriptor",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "DescribeExplicitIconAsync(",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "ResolveShortcutIconAsync(",
+            source,
+            StringComparison.Ordinal);
         Assert.Matches(
-            @"ExtractShellIcon\(\s*resolvedTargetPath,\s*IconSize\)",
+            @"ExtractShellIcon\(\s*freshResolvedTargetPath,\s*IconSize\)",
+            source);
+        Assert.Matches(
+            @"ExtractShellIcon\(\s*fallbackResolvedTargetPath,\s*IconSize\)",
             source);
         Assert.Matches(
             @"ExtractShellIcon\(\s*normalizedPath,\s*IconSize\)",
             source);
+    }
+
+    [Fact]
+    public void Shortcut_icon_metadata_is_resolved_before_cache_lookup()
+    {
+        var source = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "ShortcutIconService.cs"));
+        var resolutionCall = source.IndexOf(
+            "var source = await ResolveShortcutIconAsync(",
+            StringComparison.Ordinal);
+        var cacheIdentity = source.IndexOf(
+            "BuildCacheIdentity(source)",
+            resolutionCall,
+            StringComparison.Ordinal);
+        var cacheRead = source.IndexOf(
+            "ReadCachedPixelsAsync",
+            cacheIdentity,
+            StringComparison.Ordinal);
+
+        Assert.True(resolutionCall >= 0);
+        Assert.True(cacheIdentity > resolutionCall);
+        Assert.True(cacheRead > cacheIdentity);
+        Assert.Contains(
+            "if (source.ExplicitIcon.IsReliable)",
+            source.AsSpan(cacheIdentity, cacheRead - cacheIdentity).ToString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "fresh-target",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "fallback-target",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "explicit-icon",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "source.Source.CacheIdentity",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "LastWriteUtc.UtcTicks",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Length?.ToString",
+            source,
+            StringComparison.Ordinal);
     }
 }

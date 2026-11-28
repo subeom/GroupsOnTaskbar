@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.Core.Logging;
-using GroupsOnTaskbar.Core.Launch;
 using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Paths;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -22,7 +21,7 @@ public sealed class ShortcutIconService(
     private const uint DibRgbColors = 0;
     private const uint DiNormal = 0x0003;
     private const uint SlgpRawPath = 0x4;
-    private const string ExtractionSourceVersion = "shell-image-v3";
+    private const string ExtractionSourceVersion = "shell-image-v4";
     private readonly string _iconCacheFolderPath =
         Path.Combine(localFolderPath, "IconCache");
     private readonly IAppLogger _logger =
@@ -159,94 +158,49 @@ public sealed class ShortcutIconService(
             return CreateGenericAsset(path, lastWriteUtc);
         }
 
-        string? normalizedResolvedPath = null;
-        DateTimeOffset? resolvedLastWriteUtc = null;
-        if (resolvedTargetPath is not null
-            && WindowsTargetPathPolicy.TryNormalize(
-                resolvedTargetPath,
-                out var candidateResolvedPath)
-            && !StringComparer.OrdinalIgnoreCase.Equals(
-                normalizedPath,
-                candidateResolvedPath))
-        {
-            normalizedResolvedPath = candidateResolvedPath;
-            resolvedLastWriteUtc = GetLastWriteTimeUtc(
-                normalizedResolvedPath);
-        }
-
-        if (normalizedResolvedPath is null
-            && normalizedPath.EndsWith(
-                ".lnk",
-                StringComparison.OrdinalIgnoreCase))
+        var source = await ResolveShortcutIconAsync(
+            normalizedPath,
+            lastWriteUtc,
+            resolvedTargetPath,
+            cancellationToken);
+        var fingerprintIdentity = BuildCacheIdentity(source);
+        var cachePath = GetCachePath(fingerprintIdentity);
+        if (source.ExplicitIcon.IsReliable)
         {
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var derivedTargetPath =
-                    _iconExtractor.ResolveLinkTargetPath(normalizedPath);
-                if (WindowsTargetPathPolicy.TryNormalize(
-                        derivedTargetPath,
-                        out var derivedResolvedPath)
-                    && !StringComparer.OrdinalIgnoreCase.Equals(
-                        normalizedPath,
-                        derivedResolvedPath))
+                var cachedPixels =
+                    _testHooks?.ReadCachedPixelsAsync is { } readCached
+                    ? await readCached(cachePath, cancellationToken)
+                    : await TryReadCachedPixelsAsync(
+                        cachePath,
+                        cancellationToken);
+                if (cachedPixels is not null)
                 {
-                    normalizedResolvedPath = derivedResolvedPath;
-                    resolvedLastWriteUtc = GetLastWriteTimeUtc(
-                        normalizedResolvedPath);
+                    return new ShortcutIconAsset(
+                        IconSize,
+                        IconSize,
+                        cachedPixels,
+                        ComputeFingerprint(
+                            cachedPixels,
+                            fingerprintIdentity,
+                            source.Source.LastWriteUtc));
                 }
             }
             catch (Exception exception) when (
                 IsExtractionFailure(exception)
                 && exception is not OperationCanceledException)
             {
+                TryDelete(cachePath);
             }
-        }
-
-        var fingerprintIdentity = normalizedResolvedPath is null
-            ? normalizedPath
-            : string.Concat(
-                normalizedPath,
-                "\n",
-                normalizedResolvedPath,
-                "\n",
-                resolvedLastWriteUtc!.Value.UtcTicks.ToString(
-                    System.Globalization.CultureInfo.InvariantCulture));
-        var cachePath = GetCachePath(
-            normalizedPath,
-            lastWriteUtc,
-            normalizedResolvedPath,
-            resolvedLastWriteUtc);
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var cachedPixels = _testHooks?.ReadCachedPixelsAsync is { } readCached
-                ? await readCached(cachePath, cancellationToken)
-                : await TryReadCachedPixelsAsync(
-                    cachePath,
-                    cancellationToken);
-            if (cachedPixels is not null)
-            {
-                return new ShortcutIconAsset(
-                    IconSize,
-                    IconSize,
-                    cachedPixels,
-                    ComputeFingerprint(
-                        cachedPixels,
-                        fingerprintIdentity,
-                        lastWriteUtc));
-            }
-        }
-        catch (Exception exception) when (
-            IsExtractionFailure(exception)
-            && exception is not OperationCanceledException)
-        {
-            TryDelete(cachePath);
         }
 
         var failure = ExtractIconPixels(
             normalizedPath,
-            normalizedResolvedPath,
+            source.FreshTarget?.Path,
+            source.FallbackTarget?.Path,
+            source.ExplicitIcon,
             cancellationToken);
         if (failure.Pixels is not null)
         {
@@ -257,11 +211,15 @@ public sealed class ShortcutIconService(
                 ComputeFingerprint(
                     failure.Pixels,
                     fingerprintIdentity,
-                    lastWriteUtc));
-            await TryWriteCacheAsync(
-                cachePath,
-                asset,
-                cancellationToken);
+                    source.Source.LastWriteUtc));
+            if (source.ExplicitIcon.IsReliable)
+            {
+                await TryWriteCacheAsync(
+                    cachePath,
+                    asset,
+                    cancellationToken);
+            }
+
             return asset;
         }
 
@@ -271,12 +229,95 @@ public sealed class ShortcutIconService(
                     "No Windows Shell icon was available.",
                     normalizedPath),
             cancellationToken);
-        return CreateGenericAsset(fingerprintIdentity, lastWriteUtc);
+        return CreateGenericAsset(
+            fingerprintIdentity,
+            source.Source.LastWriteUtc);
+    }
+
+    private async Task<ShortcutIconResolution> ResolveShortcutIconAsync(
+        string normalizedPath,
+        DateTimeOffset lastWriteUtc,
+        string? persistedResolvedPath,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var sourceFile = DescribeFile(normalizedPath, lastWriteUtc);
+        var isShellLink = normalizedPath.EndsWith(
+            ".lnk",
+            StringComparison.OrdinalIgnoreCase);
+        var persistedTarget = DescribeResolvedTarget(
+            persistedResolvedPath,
+            normalizedPath);
+        if (!isShellLink)
+        {
+            return new ShortcutIconResolution(
+                sourceFile,
+                persistedTarget,
+                null,
+                IconSourceDescriptor.None);
+        }
+
+        IconFileIdentity? freshTarget = null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var freshlyResolvedPath =
+                _iconExtractor.ResolveLinkTargetPath(normalizedPath);
+            freshTarget = DescribeResolvedTarget(
+                freshlyResolvedPath,
+                normalizedPath);
+        }
+        catch (Exception exception) when (
+            IsExtractionFailure(exception)
+            && exception is not OperationCanceledException)
+        {
+        }
+
+        var fallbackTarget = freshTarget is not null
+            && persistedTarget is not null
+            && StringComparer.OrdinalIgnoreCase.Equals(
+                freshTarget.Value.Path,
+                persistedTarget.Value.Path)
+                ? null
+                : persistedTarget;
+        var explicitIcon = await DescribeExplicitIconAsync(
+            normalizedPath,
+            cancellationToken);
+        return new ShortcutIconResolution(
+            sourceFile,
+            freshTarget,
+            fallbackTarget,
+            explicitIcon);
+    }
+
+    private async Task<IconSourceDescriptor> DescribeExplicitIconAsync(
+        string normalizedPath,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var descriptor =
+                await _iconExtractor.DescribeExplicitIconAsync(
+                    normalizedPath,
+                    cancellationToken);
+            return NormalizeExplicitIconDescriptor(descriptor, normalizedPath);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (IsExtractionFailure(exception))
+        {
+            return IconSourceDescriptor.Unknown;
+        }
     }
 
     private IconExtractionResult ExtractIconPixels(
         string normalizedPath,
-        string? resolvedTargetPath,
+        string? freshResolvedTargetPath,
+        string? fallbackResolvedTargetPath,
+        IconSourceDescriptor explicitIcon,
         CancellationToken cancellationToken)
     {
         Exception? failure = null;
@@ -287,13 +328,14 @@ public sealed class ShortcutIconService(
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var explicitIcon = _iconExtractor.ExtractExplicitLinkIcon(
+                var explicitPixels = _iconExtractor.ExtractExplicitLinkIcon(
                     normalizedPath,
+                    explicitIcon,
                     IconSize);
-                if (explicitIcon is not null)
+                if (explicitPixels is not null)
                 {
                     return new IconExtractionResult(
-                        explicitIcon,
+                        explicitPixels,
                         null);
                 }
             }
@@ -305,18 +347,41 @@ public sealed class ShortcutIconService(
             }
         }
 
-        if (resolvedTargetPath is not null)
+        if (freshResolvedTargetPath is not null)
         {
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var resolvedIcon = _iconExtractor.ExtractShellIcon(
-                    resolvedTargetPath,
+                    freshResolvedTargetPath,
                     IconSize);
                 if (resolvedIcon is not null)
                 {
                     return new IconExtractionResult(
                         resolvedIcon,
+                        null);
+                }
+            }
+            catch (Exception exception) when (
+                IsExtractionFailure(exception)
+                && exception is not OperationCanceledException)
+            {
+                failure = exception;
+            }
+        }
+
+        if (fallbackResolvedTargetPath is not null)
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var fallbackIcon = _iconExtractor.ExtractShellIcon(
+                    fallbackResolvedTargetPath,
+                    IconSize);
+                if (fallbackIcon is not null)
+                {
+                    return new IconExtractionResult(
+                        fallbackIcon,
                         null);
                 }
             }
@@ -351,9 +416,8 @@ public sealed class ShortcutIconService(
         return new IconExtractionResult(null, failure);
     }
 
-    private static byte[]? ExtractExplicitLinkIcon(
-        string shortcutPath,
-        int iconSize)
+    private static IconSourceDescriptor DescribeExplicitLinkIcon(
+        string shortcutPath)
     {
         object? shellLink = null;
         try
@@ -373,53 +437,101 @@ public sealed class ShortcutIconService(
                 "Reading the Shell Link icon location");
             if (iconLocation.Length == 0)
             {
-                return null;
+                return IconSourceDescriptor.None;
             }
 
-            var iconPath = Environment.ExpandEnvironmentVariables(
-                iconLocation.ToString());
-            if (!Path.IsPathFullyQualified(iconPath))
-            {
-                iconPath = Path.GetFullPath(
-                    iconPath,
-                    Path.GetDirectoryName(shortcutPath)
-                        ?? AppContext.BaseDirectory);
-            }
-
-            if (!File.Exists(iconPath))
+            var iconPath = CanonicalizeExplicitIconPath(
+                iconLocation.ToString(),
+                shortcutPath);
+            var resource = new FileInfo(iconPath);
+            if (!resource.Exists)
             {
                 throw new FileNotFoundException(
                     "The Shell Link explicit icon was not found.",
                     iconPath);
             }
 
-            var largeIcons = new IntPtr[1];
-            var extracted = ExtractIconEx(
+            return new IconSourceDescriptor(
                 iconPath,
                 iconIndex,
-                largeIcons,
-                null,
-                1);
-            if (extracted == 0 || largeIcons[0] == IntPtr.Zero)
-            {
-                throw new Win32Exception(
-                    Marshal.GetLastWin32Error(),
-                    "The Shell Link explicit icon could not be extracted.");
-            }
-
-            try
-            {
-                return RenderIconToRgba(largeIcons[0], iconSize);
-            }
-            finally
-            {
-                DestroyIcon(largeIcons[0]);
-            }
+                new DateTimeOffset(resource.LastWriteTimeUtc),
+                resource.Length,
+                IsReliable: true);
         }
         finally
         {
             NativeMethods.ReleaseComObject(shellLink);
         }
+    }
+
+    private static byte[]? ExtractExplicitLinkIcon(
+        string shortcutPath,
+        IconSourceDescriptor descriptor,
+        int iconSize)
+    {
+        if (!descriptor.IsReliable)
+        {
+            descriptor = DescribeExplicitLinkIcon(shortcutPath);
+        }
+
+        if (!descriptor.HasExplicitIcon)
+        {
+            return null;
+        }
+
+        var iconPath = descriptor.ResourcePath!;
+        var iconIndex = descriptor.IconIndex!.Value;
+        if (!File.Exists(iconPath))
+        {
+            throw new FileNotFoundException(
+                "The Shell Link explicit icon was not found.",
+                iconPath);
+        }
+
+        var largeIcons = new IntPtr[1];
+        var extracted = ExtractIconEx(
+            iconPath,
+            iconIndex,
+            largeIcons,
+            null,
+            1);
+        if (extracted == 0 || largeIcons[0] == IntPtr.Zero)
+        {
+            throw new Win32Exception(
+                Marshal.GetLastWin32Error(),
+                "The Shell Link explicit icon could not be extracted.");
+        }
+
+        try
+        {
+            return RenderIconToRgba(largeIcons[0], iconSize);
+        }
+        finally
+        {
+            DestroyIcon(largeIcons[0]);
+        }
+    }
+
+    private static string CanonicalizeExplicitIconPath(
+        string iconPath,
+        string shortcutPath)
+    {
+        var expandedPath = Environment.ExpandEnvironmentVariables(iconPath);
+        if (!Path.IsPathFullyQualified(expandedPath))
+        {
+            expandedPath = Path.GetFullPath(
+                expandedPath,
+                Path.GetDirectoryName(shortcutPath)
+                    ?? AppContext.BaseDirectory);
+        }
+
+        return WindowsTargetPathPolicy.TryNormalize(
+                expandedPath,
+                out var normalizedPath)
+            ? normalizedPath
+            : throw new ArgumentException(
+                "The Shell Link icon path was invalid.",
+                nameof(iconPath));
     }
 
     private static string? ResolveLinkTargetPath(string shortcutPath)
@@ -744,24 +856,143 @@ public sealed class ShortcutIconService(
         }
     }
 
-    private string GetCachePath(
+    private static IconFileIdentity DescribeFile(
         string normalizedPath,
-        DateTimeOffset lastWriteUtc,
-        string? normalizedResolvedPath,
-        DateTimeOffset? resolvedLastWriteUtc)
+        DateTimeOffset lastWriteUtc)
     {
-        var baseName = Path.GetFileNameWithoutExtension(
-            IconCacheKey.Create(normalizedPath, lastWriteUtc));
-        var resolvedName = normalizedResolvedPath is null
-            || resolvedLastWriteUtc is null
-            ? string.Empty
-            : "." + Path.GetFileNameWithoutExtension(
-                IconCacheKey.Create(
-                    normalizedResolvedPath,
-                    resolvedLastWriteUtc.Value));
+        try
+        {
+            var file = new FileInfo(normalizedPath);
+            if (file.Exists)
+            {
+                return new IconFileIdentity(
+                    normalizedPath,
+                    new DateTimeOffset(file.LastWriteTimeUtc),
+                    file.Length);
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException
+            || exception is UnauthorizedAccessException)
+        {
+        }
+
+        return new IconFileIdentity(
+            normalizedPath,
+            lastWriteUtc,
+            null);
+    }
+
+    private static IconFileIdentity? DescribeResolvedTarget(
+        string? path,
+        string sourcePath)
+    {
+        if (!WindowsTargetPathPolicy.TryNormalize(
+                path,
+                out var normalizedPath)
+            || StringComparer.OrdinalIgnoreCase.Equals(
+                normalizedPath,
+                sourcePath))
+        {
+            return null;
+        }
+
+        return DescribeFile(normalizedPath, default);
+    }
+
+    private static IconSourceDescriptor NormalizeExplicitIconDescriptor(
+        IconSourceDescriptor descriptor,
+        string shortcutPath)
+    {
+        if (!descriptor.IsReliable)
+        {
+            return IconSourceDescriptor.Unknown;
+        }
+
+        if (descriptor.ResourcePath is null
+            && descriptor.IconIndex is null
+            && descriptor.LastWriteUtc is null
+            && descriptor.Length is null)
+        {
+            return IconSourceDescriptor.None;
+        }
+
+        if (descriptor.ResourcePath is null
+            || descriptor.IconIndex is null
+            || descriptor.LastWriteUtc is null
+            || descriptor.Length is null)
+        {
+            return IconSourceDescriptor.Unknown;
+        }
+
+        try
+        {
+            var iconPath = CanonicalizeExplicitIconPath(
+                descriptor.ResourcePath!,
+                shortcutPath);
+            return new IconSourceDescriptor(
+                iconPath,
+                descriptor.IconIndex,
+                descriptor.LastWriteUtc,
+                descriptor.Length,
+                IsReliable: true);
+        }
+        catch (Exception exception) when (
+            exception is IOException
+            || exception is UnauthorizedAccessException
+            || exception is ArgumentException
+            || exception is NotSupportedException)
+        {
+            return IconSourceDescriptor.Unknown;
+        }
+    }
+
+    private static string BuildCacheIdentity(
+        ShortcutIconResolution source)
+    {
+        var builder = new StringBuilder();
+        AppendIdentityPart(
+            builder,
+            "source",
+            source.Source.CacheIdentity);
+        AppendIdentityPart(
+            builder,
+            "fresh-target",
+            source.FreshTarget?.CacheIdentity ?? "none");
+        AppendIdentityPart(
+            builder,
+            "fallback-target",
+            source.FallbackTarget?.CacheIdentity ?? "none");
+        AppendIdentityPart(
+            builder,
+            "explicit-icon",
+            source.ExplicitIcon.CacheIdentity);
+        return builder.ToString();
+    }
+
+    private static void AppendIdentityPart(
+        StringBuilder builder,
+        string name,
+        string value)
+    {
+        if (builder.Length > 0)
+        {
+            builder.Append('\n');
+        }
+
+        builder.Append(name);
+        builder.Append('=');
+        builder.Append(value);
+    }
+
+    private string GetCachePath(string cacheIdentity)
+    {
+        var identityBytes = Encoding.UTF8.GetBytes(cacheIdentity);
+        var identityHash = Convert.ToHexStringLower(
+            SHA256.HashData(identityBytes));
         return Path.Combine(
             _iconCacheFolderPath,
-            $"{baseName}{resolvedName}.{IconSize}.{ExtractionSourceVersion}.png");
+            $"{identityHash}.{IconSize}.{ExtractionSourceVersion}.png");
     }
 
     private static ShortcutIconAsset CreateGenericAsset(
@@ -1046,15 +1277,52 @@ public sealed class ShortcutIconService(
         byte[]? Pixels,
         Exception? Exception);
 
+    private readonly record struct IconFileIdentity(
+        string Path,
+        DateTimeOffset LastWriteUtc,
+        long? Length)
+    {
+        public string CacheIdentity => string.Concat(
+            Path.Trim().ToUpperInvariant(),
+            "|write=",
+            LastWriteUtc.UtcTicks.ToString(
+                System.Globalization.CultureInfo.InvariantCulture),
+            "|length=",
+            Length?.ToString(
+                System.Globalization.CultureInfo.InvariantCulture)
+                ?? "unknown");
+    }
+
+    private readonly record struct ShortcutIconResolution(
+        IconFileIdentity Source,
+        IconFileIdentity? FreshTarget,
+        IconFileIdentity? FallbackTarget,
+        IconSourceDescriptor ExplicitIcon);
+
     private sealed class NativeWindowsIconExtractor : IWindowsIconExtractor
     {
         public static NativeWindowsIconExtractor Instance { get; } = new();
+
+        public IconSourceDescriptor DescribeExplicitIcon(
+            string shortcutPath)
+            => ShortcutIconService.DescribeExplicitLinkIcon(
+                shortcutPath);
 
         public byte[]? ExtractExplicitLinkIcon(
             string shortcutPath,
             int iconSize)
             => ShortcutIconService.ExtractExplicitLinkIcon(
                 shortcutPath,
+                IconSourceDescriptor.Unknown,
+                iconSize);
+
+        public byte[]? ExtractExplicitLinkIcon(
+            string shortcutPath,
+            IconSourceDescriptor descriptor,
+            int iconSize)
+            => ShortcutIconService.ExtractExplicitLinkIcon(
+                shortcutPath,
+                descriptor,
                 iconSize);
 
         public byte[]? ExtractShellIcon(string path, int iconSize)
@@ -1067,9 +1335,29 @@ public sealed class ShortcutIconService(
 
 internal interface IWindowsIconExtractor
 {
+    IconSourceDescriptor DescribeExplicitIcon(
+        string shortcutPath)
+        => IconSourceDescriptor.Unknown;
+
+    Task<IconSourceDescriptor> DescribeExplicitIconAsync(
+        string shortcutPath,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(DescribeExplicitIcon(shortcutPath));
+    }
+
     byte[]? ExtractExplicitLinkIcon(
         string shortcutPath,
         int iconSize);
+
+    byte[]? ExtractExplicitLinkIcon(
+        string shortcutPath,
+        IconSourceDescriptor descriptor,
+        int iconSize)
+        => ExtractExplicitLinkIcon(
+            shortcutPath,
+            iconSize);
 
     byte[]? ExtractShellIcon(
         string path,
@@ -1078,6 +1366,57 @@ internal interface IWindowsIconExtractor
     string? ResolveLinkTargetPath(
         string shortcutPath)
         => null;
+}
+
+internal sealed record IconSourceDescriptor(
+    string? ResourcePath,
+    int? IconIndex,
+    DateTimeOffset? LastWriteUtc,
+    long? Length,
+    bool IsReliable)
+{
+    public static IconSourceDescriptor None { get; } =
+        new(null, null, null, null, IsReliable: true);
+
+    public static IconSourceDescriptor Unknown { get; } =
+        new(null, null, null, null, IsReliable: false);
+
+    public bool HasExplicitIcon
+        => IsReliable
+        && ResourcePath is not null
+        && IconIndex is not null
+        && LastWriteUtc is not null
+        && Length is not null;
+
+    public string CacheIdentity
+    {
+        get
+        {
+            if (!IsReliable)
+            {
+                return "unknown";
+            }
+
+            if (!HasExplicitIcon)
+            {
+                return "none";
+            }
+
+            return string.Concat(
+                ResourcePath!.Trim().ToUpperInvariant(),
+                "|index=",
+                IconIndex!.Value.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture),
+                "|write=",
+                LastWriteUtc?.UtcTicks.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)
+                    ?? "unknown",
+                "|length=",
+                Length?.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)
+                    ?? "unknown");
+        }
+    }
 }
 
 internal sealed class ShortcutIconServiceTestHooks

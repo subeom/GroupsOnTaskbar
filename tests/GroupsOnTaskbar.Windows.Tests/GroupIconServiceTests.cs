@@ -214,6 +214,201 @@ public sealed class GroupIconServiceTests
     }
 
     [Fact]
+    public async Task Shortcut_link_prefers_fresh_retarget_before_persisted_target()
+    {
+        using var files = new TestFiles();
+        var retarget = new RetargetedShortcutFixture();
+        var pixels = CreatePixels(48, 48, 0x20, 0xb0, 0x90, 0xff);
+        var persistedPixels =
+            CreatePixels(48, 48, 0x60, 0x40, 0x20, 0xff);
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => retarget.CurrentTargetPath,
+            Shell = (path, _) => path.Equals(
+                retarget.CurrentTargetPath,
+                StringComparison.Ordinal)
+                ? pixels
+                : path.Equals(
+                    retarget.PersistedTargetPath,
+                    StringComparison.Ordinal)
+                    ? persistedPixels
+                    : null
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            retarget.ShortcutPath,
+            retarget.PersistedTargetPath);
+
+        var asset = await service.GetIconAssetAsync(shortcut);
+
+        Assert.False(asset!.IsGeneric);
+        Assert.Equal(pixels, asset.RgbaPixels);
+        Assert.Equal(
+            [retarget.ShortcutPath],
+            extractor.ResolutionCalls);
+        Assert.Equal(
+            [
+                $@"explicit:{retarget.ShortcutPath}:48",
+                $@"shell:{retarget.CurrentTargetPath}:48"
+            ],
+            extractor.Calls);
+        Assert.DoesNotContain(
+            extractor.Calls,
+            call => call.StartsWith(
+                $@"shell:{retarget.PersistedTargetPath}:",
+                StringComparison.Ordinal));
+        Assert.True(
+            extractor.Events.IndexOf(
+                $"resolve:{retarget.ShortcutPath}")
+            < extractor.Events.IndexOf(
+                $"describe:{retarget.ShortcutPath}"));
+    }
+
+    [Fact]
+    public async Task Shortcut_link_uses_persisted_target_only_after_fresh_target_fails()
+    {
+        using var files = new TestFiles();
+        var retarget = new RetargetedShortcutFixture();
+        var pixels = CreatePixels(48, 48, 0x90, 0x30, 0xd0, 0xff);
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => retarget.CurrentTargetPath,
+            Shell = (path, _) => path.Equals(
+                retarget.PersistedTargetPath,
+                StringComparison.Ordinal)
+                ? pixels
+                : null
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            retarget.ShortcutPath,
+            retarget.PersistedTargetPath);
+
+        var asset = await service.GetIconAssetAsync(shortcut);
+
+        Assert.False(asset!.IsGeneric);
+        Assert.Equal(pixels, asset.RgbaPixels);
+        Assert.Equal(
+            [
+                $@"explicit:{retarget.ShortcutPath}:48",
+                $@"shell:{retarget.CurrentTargetPath}:48",
+                $@"shell:{retarget.PersistedTargetPath}:48"
+            ],
+            extractor.Calls);
+    }
+
+    [Fact]
+    public async Task Shortcut_link_retarget_changes_cache_path_and_fingerprint()
+    {
+        using var files = new TestFiles();
+        var retarget = new RetargetedShortcutFixture();
+        var pixels = CreatePixels(48, 48, 0x30, 0xd0, 0xa0, 0xff);
+        var cachePaths = new List<string>();
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => retarget.CurrentTargetPath,
+            Shell = (_, _) => pixels
+        };
+        var hooks = new ShortcutIconServiceTestHooks
+        {
+            ReadCachedPixelsAsync = (cachePath, _) =>
+            {
+                cachePaths.Add(cachePath);
+                return Task.FromResult<byte[]?>(
+                    File.Exists(cachePath) ? pixels : null);
+            }
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor,
+            hooks);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            retarget.ShortcutPath,
+            retarget.PersistedTargetPath);
+
+        var before = await service.GetIconAssetAsync(shortcut);
+        retarget.CurrentTargetPath = @"C:\Apps\Retargeted.exe";
+        var after = await service.GetIconAssetAsync(shortcut);
+
+        Assert.NotEqual(before!.Fingerprint, after!.Fingerprint);
+        Assert.NotEqual(cachePaths[0], cachePaths[1]);
+        Assert.Equal(
+            [
+                $@"explicit:{retarget.ShortcutPath}:48",
+                @"shell:C:\Apps\Current.exe:48",
+                $@"explicit:{retarget.ShortcutPath}:48",
+                @"shell:C:\Apps\Retargeted.exe:48"
+            ],
+            extractor.Calls);
+    }
+
+    [Fact]
+    public async Task Shortcut_link_file_metadata_changes_cache_path_and_fingerprint()
+    {
+        using var files = new TestFiles();
+        var linkPath = Path.Combine(files.Root, "Launcher.lnk");
+        File.WriteAllBytes(linkPath, [0x01, 0x02, 0x03]);
+        File.SetLastWriteTimeUtc(
+            linkPath,
+            new DateTime(2026, 8, 18, 12, 30, 0, DateTimeKind.Utc));
+        var pixels = CreatePixels(48, 48, 0x40, 0xd0, 0x70, 0xff);
+        var cachePaths = new List<string>();
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => @"C:\Apps\Target.exe",
+            Shell = (_, _) => pixels
+        };
+        var hooks = new ShortcutIconServiceTestHooks
+        {
+            ReadCachedPixelsAsync = (cachePath, _) =>
+            {
+                cachePaths.Add(cachePath);
+                return Task.FromResult<byte[]?>(
+                    File.Exists(cachePath) ? pixels : null);
+            }
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor,
+            hooks);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            linkPath,
+            @"C:\Apps\Target.exe");
+
+        var before = await service.GetIconAssetAsync(shortcut);
+        File.WriteAllBytes(linkPath, [0x01, 0x02, 0x03, 0x04]);
+        File.SetLastWriteTimeUtc(
+            linkPath,
+            new DateTime(2026, 8, 18, 12, 31, 0, DateTimeKind.Utc));
+        var after = await service.GetIconAssetAsync(shortcut);
+
+        Assert.NotEqual(before!.Fingerprint, after!.Fingerprint);
+        Assert.NotEqual(cachePaths[0], cachePaths[1]);
+        Assert.Equal(
+            2,
+            extractor.Calls.Count(
+                call => call.StartsWith(
+                    "shell:",
+                    StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task Shortcut_link_extraction_uses_resolved_target_before_link_fallback()
     {
         using var files = new TestFiles();
@@ -406,6 +601,178 @@ public sealed class GroupIconServiceTests
         Assert.Empty(logger.Exceptions);
     }
 
+    [Fact]
+    public async Task Shortcut_link_explicit_resource_metadata_invalidates_cache()
+    {
+        using var files = new TestFiles();
+        var resourcePath = Path.Combine(
+            files.Root,
+            "LauncherIcon.dll");
+        var stableTime = new DateTime(
+            2026,
+            8,
+            18,
+            12,
+            30,
+            0,
+            DateTimeKind.Utc);
+        File.WriteAllBytes(resourcePath, [0x01, 0x02, 0x03]);
+        File.SetLastWriteTimeUtc(resourcePath, stableTime);
+        var pixels = CreatePixels(48, 48, 0xe0, 0x70, 0x20, 0xff);
+        var cachePaths = new List<string>();
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => @"C:\Apps\Target.exe",
+            DescribeExplicit = _ => DescribeResource(resourcePath, 0),
+            ExplicitLink = (_, _) => pixels
+        };
+        var hooks = new ShortcutIconServiceTestHooks
+        {
+            ReadCachedPixelsAsync = (cachePath, _) =>
+            {
+                cachePaths.Add(cachePath);
+                return Task.FromResult<byte[]?>(
+                    File.Exists(cachePath) ? pixels : null);
+            }
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor,
+            hooks);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            @"C:\Apps\Launcher.lnk",
+            @"C:\Apps\Target.exe");
+
+        var first = await service.GetIconAssetAsync(shortcut);
+        var cached = await service.GetIconAssetAsync(shortcut);
+        File.WriteAllBytes(
+            resourcePath,
+            [0x01, 0x02, 0x03, 0x04, 0x05]);
+        File.SetLastWriteTimeUtc(
+            resourcePath,
+            stableTime.AddMinutes(1));
+        var changed = await service.GetIconAssetAsync(shortcut);
+
+        Assert.Equal(first!.Fingerprint, cached!.Fingerprint);
+        Assert.NotEqual(first.Fingerprint, changed!.Fingerprint);
+        Assert.Equal(cachePaths[0], cachePaths[1]);
+        Assert.NotEqual(cachePaths[0], cachePaths[2]);
+        Assert.Equal(2, extractor.Descriptors.Count);
+        Assert.Equal(
+            2,
+            extractor.Calls.Count(
+                call => call.StartsWith(
+                    "explicit:",
+                    StringComparison.Ordinal)));
+        Assert.Equal(0, extractor.Descriptors[0].IconIndex!.Value);
+        Assert.Equal(resourcePath, extractor.Descriptors[0].ResourcePath);
+        Assert.Equal(3, extractor.Descriptors[0].Length);
+        Assert.Equal(5, extractor.Descriptors[1].Length);
+    }
+
+    [Fact]
+    public async Task Shortcut_link_explicit_icon_index_invalidates_cache()
+    {
+        using var files = new TestFiles();
+        var resourcePath = Path.Combine(
+            files.Root,
+            "LauncherIcons.dll");
+        File.WriteAllBytes(resourcePath, [0x01, 0x02]);
+        var iconIndex = 0;
+        var pixels = CreatePixels(48, 48, 0x50, 0x80, 0xe0, 0xff);
+        var cachePaths = new List<string>();
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => @"C:\Apps\Target.exe",
+            DescribeExplicit = _ => DescribeResource(
+                resourcePath,
+                iconIndex),
+            ExplicitLink = (_, _) => pixels
+        };
+        var hooks = new ShortcutIconServiceTestHooks
+        {
+            ReadCachedPixelsAsync = (cachePath, _) =>
+            {
+                cachePaths.Add(cachePath);
+                return Task.FromResult<byte[]?>(
+                    File.Exists(cachePath) ? pixels : null);
+            }
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor,
+            hooks);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            @"C:\Apps\Launcher.lnk",
+            @"C:\Apps\Target.exe");
+
+        var first = await service.GetIconAssetAsync(shortcut);
+        iconIndex = 1;
+        var changed = await service.GetIconAssetAsync(shortcut);
+
+        Assert.NotEqual(first!.Fingerprint, changed!.Fingerprint);
+        Assert.NotEqual(cachePaths[0], cachePaths[1]);
+        Assert.Equal(2, extractor.Descriptors.Count);
+        Assert.Equal(
+            [0, 1],
+            extractor.Descriptors.Select(
+                descriptor => descriptor.IconIndex!.Value));
+    }
+
+    [Fact]
+    public async Task Shortcut_link_unknown_explicit_descriptor_bypasses_cache()
+    {
+        using var files = new TestFiles();
+        var pixels = CreatePixels(48, 48, 0x80, 0x40, 0xd0, 0xff);
+        var cacheReads = 0;
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => @"C:\Apps\Target.exe",
+            DescribeExplicit = _ => IconSourceDescriptor.Unknown,
+            ExplicitLink = (_, _) => pixels
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor,
+            new ShortcutIconServiceTestHooks
+            {
+                ReadCachedPixelsAsync = (_, _) =>
+                {
+                    cacheReads++;
+                    return Task.FromResult<byte[]?>(pixels);
+                }
+            });
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            @"C:\Apps\Launcher.lnk",
+            @"C:\Apps\Target.exe");
+
+        var first = await service.GetIconAssetAsync(shortcut);
+        var second = await service.GetIconAssetAsync(shortcut);
+
+        Assert.False(first!.IsGeneric);
+        Assert.False(second!.IsGeneric);
+        Assert.Equal(0, cacheReads);
+        Assert.Equal(2, extractor.Descriptors.Count);
+        Assert.All(
+            extractor.Descriptors,
+            descriptor => Assert.False(descriptor.IsReliable));
+        Assert.Equal(
+            2,
+            extractor.Calls.Count(
+                call => call.StartsWith(
+                    "explicit:",
+                    StringComparison.Ordinal)));
+    }
+
     private static async Task<int[]> ReadDecodedSizesAsync(string path)
     {
         var file = await StorageFile.GetFileFromPathAsync(path);
@@ -529,6 +896,19 @@ public sealed class GroupIconServiceTests
         string fingerprint)
         => CreateAsset(red, green, blue, fingerprint);
 
+    private static IconSourceDescriptor DescribeResource(
+        string path,
+        int iconIndex)
+    {
+        var file = new FileInfo(path);
+        return new IconSourceDescriptor(
+            file.FullName,
+            iconIndex,
+            new DateTimeOffset(file.LastWriteTimeUtc),
+            file.Length,
+            IsReliable: true);
+    }
+
     private static byte[] CreatePixels(
         int width,
         int height,
@@ -569,6 +949,9 @@ public sealed class GroupIconServiceTests
 
     private sealed class RecordingIconExtractor : IWindowsIconExtractor
     {
+        public Func<string, IconSourceDescriptor> DescribeExplicit { get; init; } =
+            _ => IconSourceDescriptor.None;
+
         public Func<string, int, byte[]?> ExplicitLink { get; init; } =
             (_, _) => null;
 
@@ -582,11 +965,32 @@ public sealed class GroupIconServiceTests
 
         public List<string> ResolutionCalls { get; } = [];
 
+        public List<string> Events { get; } = [];
+
+        public List<IconSourceDescriptor> Descriptors { get; } = [];
+
+        public IconSourceDescriptor DescribeExplicitIcon(string shortcutPath)
+        {
+            Events.Add($"describe:{shortcutPath}");
+            return DescribeExplicit(shortcutPath);
+        }
+
         public byte[]? ExtractExplicitLinkIcon(
             string shortcutPath,
             int iconSize)
+            => ExtractExplicitLinkIcon(
+                shortcutPath,
+                IconSourceDescriptor.Unknown,
+                iconSize);
+
+        public byte[]? ExtractExplicitLinkIcon(
+            string shortcutPath,
+            IconSourceDescriptor descriptor,
+            int iconSize)
         {
             Calls.Add($"explicit:{shortcutPath}:{iconSize}");
+            Events.Add($"explicit:{shortcutPath}:{iconSize}");
+            Descriptors.Add(descriptor);
             return ExplicitLink(shortcutPath, iconSize);
         }
 
@@ -595,14 +999,28 @@ public sealed class GroupIconServiceTests
             int iconSize)
         {
             Calls.Add($"shell:{path}:{iconSize}");
+            Events.Add($"shell:{path}:{iconSize}");
             return Shell(path, iconSize);
         }
 
         public string? ResolveLinkTargetPath(string shortcutPath)
         {
             ResolutionCalls.Add(shortcutPath);
+            Events.Add($"resolve:{shortcutPath}");
             return ResolveTarget(shortcutPath);
         }
+    }
+
+    private sealed class RetargetedShortcutFixture
+    {
+        public string ShortcutPath { get; } =
+            @"C:\Apps\Launcher.lnk";
+
+        public string PersistedTargetPath { get; } =
+            @"C:\Apps\OldTarget.exe";
+
+        public string CurrentTargetPath { get; set; } =
+            @"C:\Apps\Current.exe";
     }
 
     private sealed class TestFiles : IDisposable
