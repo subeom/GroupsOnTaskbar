@@ -515,6 +515,12 @@ public sealed partial class ManagerWindow : Window
 
     private async Task<ManagerCommandResult> RepairEntryAsync()
     {
+        if (_isSaving || ViewModel.IsInteractionLocked)
+        {
+            return ManagerCommandResult.Failed(
+                "Settings are saving; wait for the current save to finish before repairing entries.");
+        }
+
         if (RepairEntryHandlerAsync is null)
         {
             return ManagerCommandResult.Failed(
@@ -535,6 +541,12 @@ public sealed partial class ManagerWindow : Window
 
     private async Task<ManagerCommandResult> OpenEntryFolderAsync()
     {
+        if (_isSaving || ViewModel.IsInteractionLocked)
+        {
+            return ManagerCommandResult.Failed(
+                "Settings are saving; wait for the current save to finish before opening the Start entry folder.");
+        }
+
         if (OpenEntryFolderHandlerAsync is null)
         {
             return ManagerCommandResult.Failed(
