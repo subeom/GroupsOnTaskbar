@@ -1,5 +1,11 @@
 using System.Buffers.Binary;
+#if WINDOWS
+using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+#else
 using System.IO.Compression;
+#endif
 
 namespace GroupsOnTaskbar.App.Services;
 
@@ -58,7 +64,13 @@ public static class IconImageWriter
             var resized = width == size && height == size
                 ? rgbaPixels.ToArray()
                 : ResizeRgba(rgbaPixels.Span, width, height, size, size);
-            images.Add(EncodeIcoDib(resized, size, size));
+            images.Add(size == 256
+                ? await EncodePngAsync(
+                    resized,
+                    size,
+                    size,
+                    cancellationToken)
+                : EncodeIcoDib(resized, size, size));
         }
 
         var header = new byte[6 + (16 * images.Count)];
@@ -107,6 +119,51 @@ public static class IconImageWriter
         int height,
         CancellationToken cancellationToken = default)
     {
+#if WINDOWS
+        ValidatePixels(rgbaPixels, width, height);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var bitmap = new SoftwareBitmap(
+            BitmapPixelFormat.Rgba8,
+            width,
+            height,
+            BitmapAlphaMode.Straight);
+        bitmap.CopyFromBuffer(rgbaPixels.ToArray().AsBuffer());
+        using var stream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(
+            BitmapEncoder.PngEncoderId,
+            stream).AsTask(cancellationToken);
+        encoder.SetSoftwareBitmap(bitmap);
+        await encoder.FlushAsync().AsTask(cancellationToken);
+
+        var png = new byte[checked((int)stream.Size)];
+        stream.Seek(0);
+        using var reader = new DataReader(stream);
+        var bytesRead = await reader.LoadAsync(
+            (uint)png.Length).AsTask(cancellationToken);
+        if (bytesRead != png.Length)
+        {
+            throw new IOException(
+                "The encoded PNG could not be read in full.");
+        }
+
+        reader.ReadBytes(png);
+        return png;
+#else
+        return await EncodePngPortableAsync(
+            rgbaPixels,
+            width,
+            height,
+            cancellationToken);
+#endif
+    }
+
+#if !WINDOWS
+    private static async Task<byte[]> EncodePngPortableAsync(
+        ReadOnlyMemory<byte> rgbaPixels,
+        int width,
+        int height,
+        CancellationToken cancellationToken)
+    {
         ValidatePixels(rgbaPixels, width, height);
 
         using var output = new MemoryStream();
@@ -149,6 +206,7 @@ public static class IconImageWriter
         WritePngChunk(output, "IEND"u8, []);
         return output.ToArray();
     }
+#endif
 
     public static bool IsValidIco(string path)
     {
@@ -242,16 +300,30 @@ public static class IconImageWriter
             var directoryEnd = 6 + (16L * count);
             foreach (var image in images)
             {
-                var expectedLength = 40
-                    + (image.Size * image.Size * 4)
-                    + ((((image.Size + 31) / 32) * 4) * image.Size);
-                if (image.Offset < directoryEnd
-                    || image.Length != expectedLength)
+                if (image.Offset < directoryEnd)
                 {
                     return false;
                 }
 
                 stream.Position = image.Offset;
+                if (image.Size == 256)
+                {
+                    if (!HasPngSignature(stream, image.Length))
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                var expectedLength = 40
+                    + (image.Size * image.Size * 4)
+                    + ((((image.Size + 31) / 32) * 4) * image.Size);
+                if (image.Length != expectedLength)
+                {
+                    return false;
+                }
+
                 if (stream.Read(bitmapHeader) != bitmapHeader.Length
                     || BinaryPrimitives.ReadUInt32LittleEndian(
                         bitmapHeader) != 40
@@ -280,6 +352,25 @@ public static class IconImageWriter
         {
             return false;
         }
+    }
+
+    private static bool HasPngSignature(Stream stream, uint imageLength)
+    {
+        if (imageLength < 8)
+        {
+            return false;
+        }
+
+        Span<byte> signature = stackalloc byte[8];
+        return stream.Read(signature) == signature.Length
+            && signature[0] == 137
+            && signature[1] == 80
+            && signature[2] == 78
+            && signature[3] == 71
+            && signature[4] == 13
+            && signature[5] == 10
+            && signature[6] == 26
+            && signature[7] == 10;
     }
 
     public static byte[] ResizeRgba(
@@ -413,6 +504,7 @@ public static class IconImageWriter
         return image;
     }
 
+#if !WINDOWS
     private static void WritePngChunk(
         Stream output,
         ReadOnlySpan<byte> type,
@@ -459,6 +551,7 @@ public static class IconImageWriter
 
         return crc;
     }
+#endif
 
     private static void ValidatePixels(
         ReadOnlyMemory<byte> pixels,

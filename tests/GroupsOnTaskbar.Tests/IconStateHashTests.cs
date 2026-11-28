@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.Core.Launch;
@@ -75,6 +76,63 @@ public sealed class IconStateHashTests
                     })}.ico",
                 created.Path,
                 StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task WriteIcoAsync_UsesPngFor256AndDibForOtherSizes()
+        {
+            var pixels = new byte[16 * 16 * 4];
+            for (var offset = 0; offset < pixels.Length; offset += 4)
+            {
+                pixels[offset] = 0xe0;
+                pixels[offset + 1] = 0x70;
+                pixels[offset + 2] = 0x20;
+                pixels[offset + 3] = 0xff;
+            }
+
+            using var output = new MemoryStream();
+            await IconImageWriter.WriteIcoAsync(
+                output,
+                pixels,
+                16,
+                16);
+            var ico = output.ToArray();
+
+            using var validationStream = new MemoryStream(ico);
+            Assert.True(IconImageWriter.IsValidIco(validationStream));
+            Assert.Equal(7, BinaryPrimitives.ReadUInt16LittleEndian(
+                ico.AsSpan(4, 2)));
+            var parsedSizes = new List<int>();
+            for (var index = 0; index < 7; index++)
+            {
+                var entryOffset = 6 + (16 * index);
+                var entry = ico.AsSpan(entryOffset, 16);
+                var width = entry[0] == 0 ? 256 : entry[0];
+                var height = entry[1] == 0 ? 256 : entry[1];
+                var payloadLength = checked((int)
+                    BinaryPrimitives.ReadUInt32LittleEndian(entry[8..12]));
+                var payloadOffset = checked((int)
+                    BinaryPrimitives.ReadUInt32LittleEndian(entry[12..16]));
+                var payload = ico.AsSpan(payloadOffset, payloadLength);
+
+                Assert.Equal(width, height);
+                parsedSizes.Add(width);
+                if (width == 256)
+                {
+                    Assert.True(payload.StartsWith(
+                        new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }));
+                }
+                else
+                {
+                    Assert.Equal(
+                        40u,
+                        BinaryPrimitives.ReadUInt32LittleEndian(payload));
+                }
+            }
+
+            Assert.Equal(
+                [16, 24, 32, 48, 64, 128, 256],
+                parsedSizes);
         }
 
         [Fact]

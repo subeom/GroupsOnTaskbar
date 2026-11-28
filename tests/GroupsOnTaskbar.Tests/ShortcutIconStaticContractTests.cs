@@ -1,7 +1,42 @@
+using GroupsOnTaskbar.App.Services;
+
 namespace GroupsOnTaskbar.Tests;
 
 public sealed class ShortcutIconStaticContractTests
 {
+    [Fact]
+    public async Task Png_encoding_uses_WIC_on_Windows_and_portable_fallback()
+    {
+        var source = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "IconImageWriter.cs"));
+
+        Assert.Contains("#if WINDOWS", source, StringComparison.Ordinal);
+        Assert.Contains(
+            "SoftwareBitmap",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "BitmapEncoder.PngEncoderId",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "EncodePngPortableAsync",
+            source,
+            StringComparison.Ordinal);
+
+        var png = await IconImageWriter.EncodePngAsync(
+            new byte[] { 0x20, 0x40, 0x60, 0xff },
+            1,
+            1);
+
+        Assert.Equal(
+            new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 },
+            png[..8]);
+    }
+
     [Fact]
     public void Shortcut_icon_extraction_prefers_resolved_target_before_link_shell()
     {
