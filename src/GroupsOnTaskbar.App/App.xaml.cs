@@ -210,7 +210,17 @@ public partial class App : Application
         if (AppRuntimeContext.Options.Mode == ApplicationMode.Manager
             && requestedGroupId is null)
         {
+            if (!await LoadLauncherConfigurationAsync())
+            {
+                return;
+            }
+
             _settingsWindowController!.Open();
+            return;
+        }
+
+        if (AppRuntimeContext.Options.Mode != ApplicationMode.Group)
+        {
             return;
         }
 

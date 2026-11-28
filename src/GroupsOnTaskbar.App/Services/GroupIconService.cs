@@ -145,20 +145,26 @@ public sealed class GroupIconService : IGroupIconService
                 Unchanged: true);
         }
 
-        Directory.CreateDirectory(_outputRoot);
-        var composite = Compose(group, assets);
         var temporaryPath = Path.Combine(
             _outputRoot,
             $".{Path.GetFileName(outputPath)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            await IconImageWriter.WriteIcoAsync(
-                temporaryPath,
-                composite,
-                CanvasSize,
-                CanvasSize,
+            await Task.Run(
+                async () =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Directory.CreateDirectory(_outputRoot);
+                    var composite = Compose(group, assets);
+                    await IconImageWriter.WriteIcoAsync(
+                        temporaryPath,
+                        composite,
+                        CanvasSize,
+                        CanvasSize,
+                        cancellationToken);
+                    File.Move(temporaryPath, outputPath, overwrite: true);
+                },
                 cancellationToken);
-            File.Move(temporaryPath, outputPath, overwrite: true);
         }
         finally
         {

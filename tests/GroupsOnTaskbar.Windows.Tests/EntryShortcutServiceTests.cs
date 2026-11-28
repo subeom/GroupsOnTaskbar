@@ -558,6 +558,25 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void StageDeletionIntents_DoesNotStageRenameBeforeReplacement()
+    {
+        using var files = new TestFiles();
+        var previousGroup = CreateGroup(GroupId, "Previous name");
+        var renamedGroup = CreateGroup(GroupId, "Renamed");
+        Assert.NotEqual(
+            previousGroup.EntryFileName,
+            renamedGroup.EntryFileName);
+        var service = CreateService(files);
+
+        var result = service.StageDeletionIntents(
+            Configuration(previousGroup),
+            Configuration(renamedGroup));
+
+        Assert.Equal(EntryShortcutSyncStatus.Unchanged, result.Status);
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
     public void StageDeletionIntents_NeverStagesManagerFilename()
     {
         using var files = new TestFiles();
@@ -577,6 +596,99 @@ public sealed class EntryShortcutServiceTests
         Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
         Assert.Equal("InvalidDataException", result.ExceptionType);
         Assert.False(File.Exists(files.DeletionLedgerPath));
+    }
+
+    [Fact]
+    public async Task SaveAndSyncAsync_RenamedGroupIconFailurePreservesOldShortcut()
+    {
+        using var files = new TestFiles();
+        var previousGroup = CreateGroup(GroupId, "Previous name");
+        var renamedGroup = CreateGroup(GroupId, "Renamed");
+        Assert.NotEqual(
+            previousGroup.EntryFileName,
+            renamedGroup.EntryFileName);
+        var previous = Configuration(previousGroup);
+        var current = Configuration(renamedGroup);
+        var initialService = CreateService(files);
+        Assert.All(
+            initialService.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                previous),
+            result => Assert.True(result.IsSuccess));
+        var oldShortcutPath = Path.Combine(
+            files.Root,
+            previousGroup.EntryFileName);
+        var oldBytes = File.ReadAllBytes(oldShortcutPath);
+        var provider = new FakeGroupIconProvider(
+            _ => GroupIconResult.Failed(
+                new IOException("simulated renamed icon failure"),
+                "The renamed group icon could not be generated."));
+        var service = CreateService(
+            files,
+            groupIconProvider: provider);
+
+        var result = await service.SaveAndSyncAsync(
+            previous,
+            current,
+            _ => Task.FromResult(current));
+
+        var repair = Assert.Single(
+            result.SyncResults,
+            syncResult => syncResult.Path.EndsWith(
+                renamedGroup.EntryFileName,
+                StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(EntryShortcutSyncStatus.RepairRequired, repair.Status);
+        Assert.Equal(oldBytes, File.ReadAllBytes(oldShortcutPath));
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
+    public async Task SaveAndSyncAsync_RenamedGroupSuccessDeletesOldShortcut()
+    {
+        using var files = new TestFiles();
+        var previousGroup = CreateGroup(GroupId, "Previous name");
+        var renamedGroup = CreateGroup(GroupId, "Renamed");
+        Assert.NotEqual(
+            previousGroup.EntryFileName,
+            renamedGroup.EntryFileName);
+        var previous = Configuration(previousGroup);
+        var current = Configuration(renamedGroup);
+        var initialService = CreateService(files);
+        Assert.All(
+            initialService.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                previous),
+            result => Assert.True(result.IsSuccess));
+        var oldShortcutPath = Path.Combine(
+            files.Root,
+            previousGroup.EntryFileName);
+        var provider = new FakeGroupIconProvider(
+            _ => new GroupIconResult(
+                files.IconPath,
+                "hash",
+                Unchanged: false));
+        var service = CreateService(
+            files,
+            groupIconProvider: provider);
+
+        var result = await service.SaveAndSyncAsync(
+            previous,
+            current,
+            _ => Task.FromResult(current));
+
+        Assert.True(
+            File.Exists(Path.Combine(
+                files.Root,
+                renamedGroup.EntryFileName)));
+        Assert.False(File.Exists(oldShortcutPath));
+        Assert.Contains(
+            result.SyncResults,
+            syncResult => syncResult.Path == oldShortcutPath
+                && syncResult.Status == EntryShortcutSyncStatus.Updated);
+        Assert.All(
+            result.SyncResults,
+            syncResult => Assert.True(syncResult.IsSuccess));
+        Assert.Empty(ReadLedgerEntryFileNames(files));
     }
 
     [Fact]
@@ -1247,13 +1359,15 @@ public sealed class EntryShortcutServiceTests
 
     private static EntryShortcutService CreateService(
         TestFiles files,
-        EntryShortcutServiceTestHooks? testHooks = null)
+        EntryShortcutServiceTestHooks? testHooks = null,
+        IGroupIconProvider? groupIconProvider = null)
         => new(
             files.ExecutablePath,
             files.IconPath,
             files.Root,
             files.DeletionLedgerPath,
-            testHooks);
+            testHooks,
+            groupIconProvider);
 
     private static AppGroup CreateGroup(Guid id, string name)
         => new(
@@ -1322,6 +1436,19 @@ public sealed class EntryShortcutServiceTests
                 ? throw new DirectoryNotFoundException(
                     "Repository root was not found.")
                 : Path.Combine([directory.FullName, .. segments]);
+        }
+    }
+
+    private sealed class FakeGroupIconProvider(
+        Func<AppGroup, GroupIconResult> resolve)
+        : IGroupIconProvider
+    {
+        public Task<GroupIconResult> GetOrCreateAsync(
+            AppGroup group,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(resolve(group));
         }
     }
 }

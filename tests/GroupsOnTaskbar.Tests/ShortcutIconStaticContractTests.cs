@@ -229,4 +229,45 @@ public sealed class ShortcutIconStaticContractTests
             nativeMethodsSource,
             StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Shortcut_icon_shell_work_is_dispatched_to_an_STA_worker()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "ShortcutIconService.cs"));
+        var workerSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "StaTask.cs"));
+
+        Assert.Contains(
+            "internal static class StaTask",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "thread.SetApartmentState(ApartmentState.STA);",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "TaskCompletionSource<T>",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Matches(
+            @"await\s+ExecuteShellWorkAsync\(\s*\(\)\s*=>\s*_iconExtractor\.ResolveLinkTargetPath",
+            serviceSource);
+        Assert.Matches(
+            @"await\s+ExecuteShellWorkAsync\(\s*\(\)\s*=>\s*_iconExtractor\.DescribeExplicitIcon",
+            serviceSource);
+        Assert.Matches(
+            @"await\s+ExecuteShellWorkAsync\(\s*\(\)\s*=>\s*ExtractIconPixels",
+            serviceSource);
+        Assert.Contains(
+            "StaTask.RunAsync(shellWork, cancellationToken)",
+            serviceSource,
+            StringComparison.Ordinal);
+    }
 }

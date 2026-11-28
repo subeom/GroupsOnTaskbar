@@ -706,9 +706,53 @@ public sealed class EntryShortcutStaticContractTests
             appSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "_settingsWindowController!.Open();",
+            "AppRuntimeContext.Options.Mode != ApplicationMode.Group",
             appSource,
             StringComparison.Ordinal);
+        var managerRoute = appSource.IndexOf(
+            "AppRuntimeContext.Options.Mode == ApplicationMode.Manager",
+            StringComparison.Ordinal);
+        var loadConfiguration = appSource.IndexOf(
+            "if (!await LoadLauncherConfigurationAsync())",
+            managerRoute,
+            StringComparison.Ordinal);
+        var openSettings = appSource.IndexOf(
+            "_settingsWindowController!.Open();",
+            managerRoute,
+            StringComparison.Ordinal);
+
+        Assert.True(managerRoute >= 0);
+        Assert.True(loadConfiguration > managerRoute);
+        Assert.True(openSettings > loadConfiguration);
+        Assert.DoesNotContain(
+            "_settingsWindowController.Open(_currentConfiguration)",
+            appSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Group_icon_generation_offloads_image_composition_and_encoding()
+    {
+        var source = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "GroupIconService.cs"));
+        var taskRun = source.IndexOf(
+            "await Task.Run(",
+            StringComparison.Ordinal);
+        var composition = source.IndexOf(
+            "var composite = Compose(group, assets);",
+            taskRun,
+            StringComparison.Ordinal);
+        var writing = source.IndexOf(
+            "IconImageWriter.WriteIcoAsync(",
+            composition,
+            StringComparison.Ordinal);
+
+        Assert.True(taskRun >= 0);
+        Assert.True(composition > taskRun);
+        Assert.True(writing > composition);
     }
 
     [Fact]

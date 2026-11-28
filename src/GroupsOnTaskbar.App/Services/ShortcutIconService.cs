@@ -70,10 +70,12 @@ public sealed class ShortcutIconService(
                 path,
                 lastWriteUtc,
                 cancellationToken);
-            var png = await IconImageWriter.EncodePngAsync(
-                asset.RgbaPixels,
-                asset.Width,
-                asset.Height,
+            var png = await Task.Run(
+                () => IconImageWriter.EncodePngAsync(
+                    asset.RgbaPixels,
+                    asset.Width,
+                    asset.Height,
+                    cancellationToken),
                 cancellationToken);
             using var stream = new InMemoryRandomAccessStream();
             using (var buffer = new DataWriter(stream))
@@ -201,12 +203,14 @@ public sealed class ShortcutIconService(
             }
         }
 
-        var extraction = ExtractIconPixels(
-            normalizedPath,
-            source.FreshTarget?.Path,
-            source.FallbackTarget?.Path,
-            source.ExplicitIcon,
-            source.FreshResolutionFailed,
+        var extraction = await ExecuteShellWorkAsync(
+            () => ExtractIconPixels(
+                normalizedPath,
+                source.FreshTarget?.Path,
+                source.FallbackTarget?.Path,
+                source.ExplicitIcon,
+                source.FreshResolutionFailed,
+                cancellationToken),
             cancellationToken);
         if (extraction.Pixels is not null)
         {
@@ -270,7 +274,10 @@ public sealed class ShortcutIconService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var freshlyResolvedPath =
-                _iconExtractor.ResolveLinkTargetPath(normalizedPath);
+                await ExecuteShellWorkAsync(
+                    () => _iconExtractor.ResolveLinkTargetPath(
+                        normalizedPath),
+                    cancellationToken);
             freshTarget = DescribeResolvedTarget(
                 freshlyResolvedPath,
                 normalizedPath);
@@ -308,8 +315,9 @@ public sealed class ShortcutIconService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var descriptor =
-                await _iconExtractor.DescribeExplicitIconAsync(
-                    normalizedPath,
+                await ExecuteShellWorkAsync(
+                    () => _iconExtractor.DescribeExplicitIcon(
+                        normalizedPath),
                     cancellationToken);
             return NormalizeExplicitIconDescriptor(descriptor, normalizedPath);
         }
@@ -461,6 +469,11 @@ public sealed class ShortcutIconService(
             isDegraded || freshResolutionFailed,
             IsCacheable: false);
     }
+
+    private static Task<T> ExecuteShellWorkAsync<T>(
+        Func<T> shellWork,
+        CancellationToken cancellationToken)
+        => StaTask.RunAsync(shellWork, cancellationToken);
 
     private static IconSourceDescriptor DescribeExplicitLinkIcon(
         string shortcutPath)
@@ -955,10 +968,12 @@ public sealed class ShortcutIconService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(_iconCacheFolderPath);
-            var png = await IconImageWriter.EncodePngAsync(
-                asset.RgbaPixels,
-                asset.Width,
-                asset.Height,
+            var png = await Task.Run(
+                () => IconImageWriter.EncodePngAsync(
+                    asset.RgbaPixels,
+                    asset.Width,
+                    asset.Height,
+                    cancellationToken),
                 cancellationToken);
             var temporaryPath = cachePath + "." + Guid.NewGuid().ToString("N");
             try
@@ -1525,10 +1540,9 @@ internal interface IWindowsIconExtractor
     Task<IconSourceDescriptor> DescribeExplicitIconAsync(
         string shortcutPath,
         CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(DescribeExplicitIcon(shortcutPath));
-    }
+        => StaTask.RunAsync(
+            () => DescribeExplicitIcon(shortcutPath),
+            cancellationToken);
 
     byte[]? ExtractExplicitLinkIcon(
         string shortcutPath,

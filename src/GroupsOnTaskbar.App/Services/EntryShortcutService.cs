@@ -659,27 +659,31 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
     {
         var results = CleanupAbandonedTransactionFiles();
         results.Add(CreateOrUpdateManager());
+        var resultsByGroupId =
+            new Dictionary<Guid, EntryShortcutSyncResult>();
 
         foreach (var group in current.Groups.OrderBy(group => group.SortOrder))
         {
             if (_startFolderPath is null)
             {
-                results.Add(
-                    EntryShortcutSyncResult.Failed(
-                        group.EntryFileName,
-                        new InvalidOperationException(
-                            "The roaming application data folder is unavailable.")));
+                var result = EntryShortcutSyncResult.Failed(
+                    group.EntryFileName,
+                    new InvalidOperationException(
+                        "The roaming application data folder is unavailable."));
+                results.Add(result);
+                resultsByGroupId[group.Id] = result;
                 continue;
             }
 
             if (EntryFileNamePolicy.IsManagerFileName(group.EntryFileName))
             {
-                results.Add(
-                    EntryShortcutSyncResult.RepairRequired(
-                        EntryShortcutPaths.GetShortcutPath(
-                            _startFolderPath,
-                            group.EntryFileName),
-                        "The group entry filename is reserved for the Taskbar Groups Manager."));
+                var result = EntryShortcutSyncResult.RepairRequired(
+                    EntryShortcutPaths.GetShortcutPath(
+                        _startFolderPath,
+                        group.EntryFileName),
+                    "The group entry filename is reserved for the Taskbar Groups Manager.");
+                results.Add(result);
+                resultsByGroupId[group.Id] = result;
                 continue;
             }
 
@@ -699,13 +703,14 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                             "The group icon could not be generated. The group shortcut was not updated.";
                     }
 
-                    results.Add(
-                        EntryShortcutSyncResult.RepairRequired(
-                            EntryShortcutPaths.GetShortcutPath(
-                                _startFolderPath,
-                                group.EntryFileName),
-                            safeMessage,
-                            groupIconResult?.Error));
+                    var result = EntryShortcutSyncResult.RepairRequired(
+                        EntryShortcutPaths.GetShortcutPath(
+                            _startFolderPath,
+                            group.EntryFileName),
+                        safeMessage,
+                        groupIconResult?.Error);
+                    results.Add(result);
+                    resultsByGroupId[group.Id] = result;
                     continue;
                 }
 
@@ -721,14 +726,15 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             _testHooks?.BeforeGroupShortcutSync?.Invoke(
                 group,
                 iconPath);
-            results.Add(
-                CreateOrUpdate(
-                    EntryShortcutPaths.GetShortcutPath(
-                        _startFolderPath,
-                        group.EntryFileName),
-                    _executablePath ?? string.Empty,
-                    group,
-                    iconPath));
+            var groupResult = CreateOrUpdate(
+                EntryShortcutPaths.GetShortcutPath(
+                    _startFolderPath,
+                    group.EntryFileName),
+                _executablePath ?? string.Empty,
+                group,
+                iconPath);
+            results.Add(groupResult);
+            resultsByGroupId[group.Id] = groupResult;
         }
 
         HashSet<string> pendingFileNames;
@@ -739,11 +745,13 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 pendingFileNames,
                 previous,
                 current,
-                discardCurrentDesiredEntries: true);
+                discardCurrentDesiredEntries: true,
+                resultsByGroupId);
             DiscoverOrphanedManagedShortcuts(
                 pendingFileNames,
                 current,
-                results);
+                results,
+                resultsByGroupId);
             _deletionLedger.Save(pendingFileNames);
         }
         catch (Exception exception) when (
@@ -790,7 +798,8 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
     private void DiscoverOrphanedManagedShortcuts(
         HashSet<string> pendingFileNames,
         LauncherConfiguration current,
-        List<EntryShortcutSyncResult> results)
+        List<EntryShortcutSyncResult> results,
+        IReadOnlyDictionary<Guid, EntryShortcutSyncResult> resultsByGroupId)
     {
         if (_startFolderPath is null
             || !Directory.Exists(_startFolderPath))
@@ -801,6 +810,11 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         var desiredFileNames = current.Groups
             .Select(group => group.EntryFileName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var currentGroupsById = current.Groups
+            .GroupBy(group => group.Id)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Last());
         string[] shortcutPaths;
         try
         {
@@ -882,6 +896,16 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                     EntryShortcutSyncResult.RepairRequired(
                         shortcutPath,
                         "An app-owned group shortcut is ambiguous or does not belong to this installation and was not deleted."));
+                continue;
+            }
+
+            if (currentGroupsById.ContainsKey(groupId)
+                && (!resultsByGroupId.TryGetValue(
+                        groupId,
+                        out var currentGroupResult)
+                    || !currentGroupResult.IsSuccess))
+            {
+                pendingFileNames.Remove(fileName);
                 continue;
             }
 
@@ -1675,13 +1699,20 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         HashSet<string> pendingFileNames,
         LauncherConfiguration previous,
         LauncherConfiguration current,
-        bool discardCurrentDesiredEntries)
+        bool discardCurrentDesiredEntries,
+        IReadOnlyDictionary<Guid, EntryShortcutSyncResult>?
+            resultsByGroupId = null)
     {
         var before = pendingFileNames.ToHashSet(
             StringComparer.OrdinalIgnoreCase);
         var currentFileNames = current.Groups
             .Select(group => group.EntryFileName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var currentGroupsById = current.Groups
+            .GroupBy(group => group.Id)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Last());
         if (discardCurrentDesiredEntries)
         {
             pendingFileNames.ExceptWith(currentFileNames);
@@ -1702,7 +1733,19 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                     "A previous group entry filename is not a valid group .lnk name.");
             }
 
-            pendingFileNames.Add(group.EntryFileName);
+            if (!currentGroupsById.ContainsKey(group.Id)
+                || (resultsByGroupId is not null
+                    && resultsByGroupId.TryGetValue(
+                        group.Id,
+                        out var currentGroupResult)
+                    && currentGroupResult.IsSuccess))
+            {
+                pendingFileNames.Add(group.EntryFileName);
+            }
+            else
+            {
+                pendingFileNames.Remove(group.EntryFileName);
+            }
         }
 
         return !pendingFileNames.SetEquals(before);

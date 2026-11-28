@@ -359,6 +359,80 @@ public sealed class EntryShortcutServiceGuardTests
     }
 
     [Fact]
+    public async Task SaveAndSyncAsync_RenamedGroupIconFailurePreservesOldShortcut()
+    {
+        using var files = new TestFiles();
+        var groupId = Guid.Parse(
+            "66666666-6666-6666-6666-666666666666");
+        var previousGroup = new AppGroup(
+            groupId,
+            "Previous name",
+            0,
+            []);
+        var renamedGroup = new AppGroup(
+            groupId,
+            "Renamed",
+            0,
+            []);
+        Assert.NotEqual(
+            previousGroup.EntryFileName,
+            renamedGroup.EntryFileName);
+        var oldShortcutPath = Path.Combine(
+            files.Root,
+            previousGroup.EntryFileName);
+        var oldBytes = WriteSentinel(oldShortcutPath);
+        var previous = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [previousGroup]);
+        var current = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [renamedGroup]);
+        var provider = new FakeGroupIconProvider(
+            _ => GroupIconResult.Failed(
+                new IOException("simulated renamed icon failure"),
+                "The renamed group icon could not be generated."));
+        var service = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                InspectShortcutForReconciliation = path =>
+                    new EntryShortcutInspection(
+                        Exists: true,
+                        Path: path,
+                        TargetPath: files.ExecutablePath,
+                        Arguments: $"--group {groupId:D}",
+                        WorkingDirectory: files.Root,
+                        IconPath: files.IconPath,
+                        IconIndex: 0,
+                        Description: previousGroup.Name,
+                        AppUserModelId: GroupAumid.For(groupId))
+            },
+            provider);
+
+        var staged = service.StageDeletionIntents(
+            previous,
+            current);
+        var result = await service.SaveAndSyncAsync(
+            previous,
+            current,
+            _ => Task.FromResult(current));
+
+        Assert.Equal(
+            EntryShortcutSyncStatus.Unchanged,
+            staged.Status);
+        Assert.True(result.StageResult.IsSuccess);
+        var repair = Assert.Single(
+            result.SyncResults,
+            syncResult => syncResult.Path.EndsWith(
+                renamedGroup.EntryFileName,
+                StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(EntryShortcutSyncStatus.RepairRequired, repair.Status);
+        Assert.Equal(oldBytes, File.ReadAllBytes(oldShortcutPath));
+        Assert.Empty(
+            new EntryShortcutDeletionLedger(
+                files.DeletionLedgerPath).Load());
+    }
+
+    [Fact]
     public async Task ReconcileLatestAsync_UsesGeneratedGroupIcon()
     {
         using var files = new TestFiles();
