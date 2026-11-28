@@ -10,20 +10,47 @@ public sealed class StartupConfigurationLoader(IGroupStore groupStore)
     public async Task<StartupConfigurationLoadResult> LoadAsync(CancellationToken cancellationToken = default)
     {
         var state = await _groupStore.LoadStateAsync(cancellationToken).ConfigureAwait(false);
+        if (state is null)
+        {
+            throw new IOException("The settings store did not return a configuration load state.");
+        }
+
         return state.Kind switch
         {
             ConfigurationLoadKind.Missing
                 => StartupConfigurationLoadResult.Loaded(LauncherConfiguration.Empty),
             ConfigurationLoadKind.Loaded or ConfigurationLoadKind.MigratedFromV1
-                when state.Configuration is not null
-                => StartupConfigurationLoadResult.Loaded(state.Configuration),
-            _ => StartupConfigurationLoadResult.RequiresDecision(
-                new StartupConfigurationRecovery(
-                    _groupStore,
-                    state.SettingsPath,
-                    state.Reasons,
-                    state.SourceFingerprint))
+                => state.Configuration is not null
+                    ? StartupConfigurationLoadResult.Loaded(state.Configuration)
+                    : throw CreateLoadFailure(
+                        state,
+                        "The settings store reported a loaded configuration without configuration data."),
+            ConfigurationLoadKind.Unreadable
+                => throw CreateLoadFailure(
+                    state,
+                    "The settings file could not be opened."),
+            ConfigurationLoadKind.Corrupt or ConfigurationLoadKind.UnsupportedSchema
+                => StartupConfigurationLoadResult.RequiresDecision(
+                    new StartupConfigurationRecovery(
+                        _groupStore,
+                        state.SettingsPath,
+                        state.Reasons,
+                        state.SourceFingerprint)),
+            _ => throw CreateLoadFailure(
+                state,
+                $"The settings store reported an unknown load state ({(int)state.Kind}).")
         };
+    }
+
+    private static IOException CreateLoadFailure(
+        ConfigurationLoadState state,
+        string summary)
+    {
+        var details = state.Reasons.Count > 0
+            ? $" Details: {string.Join("; ", state.Reasons)}"
+            : string.Empty;
+        return new IOException(
+            $"{summary} Settings path: '{state.SettingsPath}'.{details}");
     }
 }
 

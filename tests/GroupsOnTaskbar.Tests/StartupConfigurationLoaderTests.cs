@@ -67,14 +67,12 @@ public sealed class StartupConfigurationLoaderTests
 
     [Theory]
     [InlineData(ConfigurationLoadKind.Corrupt)]
-    [InlineData(ConfigurationLoadKind.Unreadable)]
     [InlineData(ConfigurationLoadKind.UnsupportedSchema)]
     public async Task LoadAsync_WhenStoreRequiresRecovery_RequiresExplicitDecision(
         ConfigurationLoadKind kind)
     {
-        var sourceFingerprint = kind == ConfigurationLoadKind.Unreadable
-            ? null
-            : ConfigurationSourceFingerprint.Create("invalid"u8.ToArray());
+        var sourceFingerprint =
+            ConfigurationSourceFingerprint.Create("invalid"u8.ToArray());
         var store = new StubGroupStore
         {
             LoadStateResult = State(
@@ -91,7 +89,56 @@ public sealed class StartupConfigurationLoaderTests
         Assert.NotNull(result.Recovery);
         Assert.Equal(store.LoadStateResult.SettingsPath, result.Recovery.SettingsPath);
         Assert.Equal(store.LoadStateResult.Reasons, result.Recovery.Reasons);
-        Assert.Equal(sourceFingerprint is not null, result.Recovery.CanBackUpAndReset);
+        Assert.Same(sourceFingerprint, result.Recovery.SourceFingerprint);
+        Assert.True(result.Recovery.CanBackUpAndReset);
+        Assert.Equal(0, store.BackUpAndResetCallCount);
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Fact]
+    public async Task LoadAsync_WhenStoreIsUnreadable_ThrowsIOExceptionWithPathAndReasons()
+    {
+        var store = new StubGroupStore
+        {
+            LoadStateResult = State(
+                ConfigurationLoadKind.Unreadable,
+                reasons:
+                [
+                    "settings: Access to the path is denied.",
+                    "lock: The settings lock could not be acquired."
+                ])
+        };
+        var loader = new StartupConfigurationLoader(store);
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => loader.LoadAsync());
+
+        Assert.Contains(store.LoadStateResult.SettingsPath, exception.Message);
+        Assert.All(
+            store.LoadStateResult.Reasons,
+            reason => Assert.Contains(reason, exception.Message));
+        Assert.Equal(0, store.BackUpAndResetCallCount);
+        Assert.Equal(0, store.FingerprintBackUpAndResetCallCount);
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Theory]
+    [InlineData(ConfigurationLoadKind.Loaded)]
+    [InlineData(ConfigurationLoadKind.MigratedFromV1)]
+    public async Task LoadAsync_WhenLoadedStateHasNullConfiguration_ThrowsIOException(
+        ConfigurationLoadKind kind)
+    {
+        var store = new StubGroupStore
+        {
+            LoadStateResult = State(kind)
+        };
+        var loader = new StartupConfigurationLoader(store);
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => loader.LoadAsync());
+
+        Assert.Contains(store.LoadStateResult.SettingsPath, exception.Message);
+        Assert.Contains("configuration data", exception.Message);
         Assert.Equal(0, store.BackUpAndResetCallCount);
         Assert.Equal(0, store.SaveCallCount);
     }
@@ -128,30 +175,6 @@ public sealed class StartupConfigurationLoaderTests
         Assert.Equal(0, store.BackUpAndResetCallCount);
         Assert.Equal(1, store.FingerprintBackUpAndResetCallCount);
         Assert.Same(sourceFingerprint, store.LastExpectedSource);
-    }
-
-    [Fact]
-    public async Task BackUpAndResetAsync_WhenRecoveryHasNoFingerprint_ThrowsWithoutResetting()
-    {
-        var store = new StubGroupStore
-        {
-            LoadStateResult = State(
-                ConfigurationLoadKind.Unreadable,
-                reasons: ["settings: Access to the path is denied."])
-        };
-        var loader = new StartupConfigurationLoader(store);
-        var loadResult = await loader.LoadAsync();
-
-        Assert.NotNull(loadResult.Recovery);
-        Assert.False(loadResult.Recovery.CanBackUpAndReset);
-        Assert.Null(loadResult.Recovery.SourceFingerprint);
-
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => loadResult.Recovery!.BackUpAndResetAsync());
-
-        Assert.Contains("source fingerprint", exception.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0, store.BackUpAndResetCallCount);
-        Assert.Equal(0, store.FingerprintBackUpAndResetCallCount);
     }
 
     [Fact]
