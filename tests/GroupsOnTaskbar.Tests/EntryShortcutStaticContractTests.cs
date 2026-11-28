@@ -118,7 +118,7 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Entry_shortcut_runtime_and_settings_use_installed_executable()
+    public void Entry_shortcut_runtime_and_Manager_use_installed_executable()
     {
         var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
@@ -129,7 +129,7 @@ public sealed class EntryShortcutStaticContractTests
             "src",
             "GroupsOnTaskbar.App",
             "Windows",
-            "SettingsWindowController.cs"));
+            "ManagerWindowController.cs"));
         var appSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
@@ -181,7 +181,7 @@ public sealed class EntryShortcutStaticContractTests
                 "src",
                 "GroupsOnTaskbar.App",
                 "Windows",
-                "SettingsWindowController.cs"));
+                "ManagerWindowController.cs"));
         var groupIconSource = File.ReadAllText(
             RepositoryPathLocator.Get(
                 "src",
@@ -338,13 +338,13 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Entry_shortcut_settings_use_save_transaction_before_advancing_baseline()
+    public void Entry_shortcut_Manager_uses_save_transaction_before_advancing_baseline()
     {
         var settingsSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
             "ViewModels",
-            "SettingsViewModel.cs"));
+            "ManagerViewModel.cs"));
         var transaction = settingsSource.IndexOf(
             ".SaveAndSyncAsync(",
             StringComparison.Ordinal);
@@ -368,38 +368,42 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Settings_save_preserves_existing_safe_error_message()
+    public void Manager_save_preserves_existing_safe_error_message()
     {
-        var settingsWindowSource = File.ReadAllText(
+        var viewModelSource = File.ReadAllText(
             RepositoryPathLocator.Get(
                 "src",
                 "GroupsOnTaskbar.App",
-                "SettingsWindow.xaml.cs"));
-        var saveHandler = settingsWindowSource.IndexOf(
-            "private async void OnSaveButtonClick",
+                "ViewModels",
+                "ManagerViewModel.cs"));
+        var saveHandler = viewModelSource.IndexOf(
+            "public async Task<ManagerCommandResult> SaveCommandAsync",
             StringComparison.Ordinal);
-        var catchStart = settingsWindowSource.IndexOf(
+        var catchStart = viewModelSource.IndexOf(
             "catch",
             saveHandler,
             StringComparison.Ordinal);
-        var finallyStart = settingsWindowSource.IndexOf(
-            "finally",
+        var end = viewModelSource.IndexOf(
+            "\n    public ManagerCommandResult Cancel()",
             catchStart,
             StringComparison.Ordinal);
         var catchSource =
-            settingsWindowSource[catchStart..finallyStart];
+            viewModelSource[catchStart..end];
         var repairGuard = catchSource.IndexOf(
-            "!ViewModel.HasErrorMessage",
+            "!HasErrorMessage",
             StringComparison.Ordinal);
         var genericError = catchSource.IndexOf(
-            "ViewModel.SetErrorMessage",
+            "SetErrorMessage",
             StringComparison.Ordinal);
 
-        Assert.True(saveHandler >= 0 && catchStart > saveHandler);
+        Assert.True(
+            saveHandler >= 0
+            && catchStart > saveHandler
+            && end > catchStart);
         Assert.True(
             repairGuard >= 0 && genericError > repairGuard);
         Assert.Contains(
-            "if (!ViewModel.HasErrorMessage)",
+            "if (!HasErrorMessage)",
             catchSource,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
@@ -414,26 +418,26 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Committed_Settings_cancel_closes_without_discarding()
+    public void Committed_Manager_cancel_closes_without_discarding()
     {
         var windowSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
-            "SettingsWindow.xaml.cs"));
+            "ManagerWindow.xaml.cs"));
         var controllerSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
             "Windows",
-            "SettingsWindowController.cs"));
+            "ManagerWindowController.cs"));
         var xamlSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
-            "SettingsWindow.xaml"));
+            "ManagerWindow.xaml"));
         var viewModelSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
             "ViewModels",
-            "SettingsViewModel.cs"));
+            "ManagerViewModel.cs"));
 
         Assert.Contains(
             "HasCommittedSave",
@@ -452,11 +456,7 @@ public sealed class EntryShortcutStaticContractTests
             viewModelSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "if (!ViewModel.HasCommittedSave\n"
-            + "            || ViewModel.HasPendingChanges)\n"
-            + "        {\n"
-            + "            ViewModel.Cancel();\n"
-            + "        }",
+            "var result = ViewModel.Cancel();",
             windowSource,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -474,7 +474,7 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Startup_entry_repairs_are_injected_into_Settings()
+    public void Startup_entry_repairs_are_injected_into_Manager()
     {
         var appSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
@@ -484,7 +484,7 @@ public sealed class EntryShortcutStaticContractTests
             "src",
             "GroupsOnTaskbar.App",
             "Windows",
-            "SettingsWindowController.cs"));
+            "ManagerWindowController.cs"));
 
         Assert.Contains(
             "_startupEntryRepairResults =\n"
@@ -500,7 +500,7 @@ public sealed class EntryShortcutStaticContractTests
             appSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "viewModel.ReportEntryShortcutRepairs(\n"
+            "viewModel.SetEntryShortcutRepairResults(\n"
             + "                _getStartupEntryRepairResults());",
             controllerSource,
             StringComparison.Ordinal);
@@ -566,7 +566,7 @@ public sealed class EntryShortcutStaticContractTests
             "src",
             "GroupsOnTaskbar.App",
             "ViewModels",
-            "SettingsViewModel.cs"));
+            "ManagerViewModel.cs"));
         var appSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
@@ -682,7 +682,7 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Manager_mode_routes_initial_and_null_requests_to_Settings()
+    public void Manager_mode_routes_initial_and_null_requests_to_Manager()
     {
         var appSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
@@ -720,16 +720,16 @@ public sealed class EntryShortcutStaticContractTests
             "if (!await LoadLauncherConfigurationAsync())",
             managerRoute,
             StringComparison.Ordinal);
-        var openSettings = appSource.IndexOf(
-            "_settingsWindowController!.Open();",
+        var openManager = appSource.IndexOf(
+            "_managerWindowController!.Open();",
             managerRoute,
             StringComparison.Ordinal);
 
         Assert.True(managerRoute >= 0);
         Assert.True(loadConfiguration > managerRoute);
-        Assert.True(openSettings > loadConfiguration);
+        Assert.True(openManager > loadConfiguration);
         Assert.DoesNotContain(
-            "_settingsWindowController.Open(_currentConfiguration)",
+            "_managerWindowController.Open(_currentConfiguration)",
             appSource,
             StringComparison.Ordinal);
     }
@@ -791,22 +791,22 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Settings_awaits_post_save_apply_under_interaction_lock()
+    public void Manager_awaits_post_save_apply_under_interaction_lock()
     {
         var windowSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
-            "SettingsWindow.xaml.cs"));
+            "ManagerWindow.xaml.cs"));
         var controllerSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
             "Windows",
-            "SettingsWindowController.cs"));
+            "ManagerWindowController.cs"));
         var viewModelSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
             "ViewModels",
-            "SettingsViewModel.cs"));
+            "ManagerViewModel.cs"));
 
         Assert.Contains(
             "ViewModel.IsApplyingSavedConfiguration = true;",

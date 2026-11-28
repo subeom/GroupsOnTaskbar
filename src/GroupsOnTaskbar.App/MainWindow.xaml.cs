@@ -28,7 +28,7 @@ public sealed partial class MainWindow : Window
 
     public event EventHandler<ShortcutInvokedEventArgs>? ShortcutInvoked;
 
-    public event EventHandler? SettingsRequested;
+    public event EventHandler? ManagerRequested;
 
     public event EventHandler? ExitRequested;
 
@@ -109,9 +109,9 @@ public sealed partial class MainWindow : Window
         ShortcutInvoked?.Invoke(this, new ShortcutInvokedEventArgs(shortcut));
     }
 
-    private void OnSettingsButtonClick(object sender, RoutedEventArgs e)
+    private void OnManagerButtonClick(object sender, RoutedEventArgs e)
     {
-        SettingsRequested?.Invoke(this, EventArgs.Empty);
+        ManagerRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnExitButtonClick(object sender, RoutedEventArgs e)

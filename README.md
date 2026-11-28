@@ -40,20 +40,19 @@ installed through an installer.
 
 ## Known issues
 
-The MVP publishes, saves settings correctly, and passes its portable unit-test
-suite, but two UI problems remain open:
+The Manager publishes, saves settings correctly, and presents groups and app
+targets with explicit WinUI `ItemsRepeater` items rather than
+`ListView` container state. Keyboard save and cancel, typed state banners,
+Start-entry repair, and missing-target reselection are available in the
+Manager.
 
-- **Group and shortcut lists do not render their items.** Groups are created,
-  selected, and written to `settings-v1.json` correctly, and the Add app button
-  enables as expected, but neither `ListView` draws its rows. Moving the
-  bindings from `x:Bind` to code-behind `ItemsSource` assignment in the `Loaded`
-  handler did not resolve it.
-- **The launcher can be hard to bring back on screen.** Hiding on focus loss is
-  intended, but repeated taskbar activations do not always re-show the window.
+The launcher can still be hard to bring back on screen. Hiding on focus loss is
+intended, but repeated taskbar activations do not always re-show the window.
 
 Configuration validation, persistence, corruption recovery, placement math,
 and launch classification are covered by the unit-test suite and are unaffected
-by the issues above.
+by the launcher issue above. Full UI Automation validation of the Manager
+remains a Windows release-gate check.
 
 ## Verifying a build
 

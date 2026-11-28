@@ -22,7 +22,7 @@ public sealed class LauncherWindowController
     private readonly AppWindow _appWindow;
     private readonly ContentControl _rootHost;
     private readonly IAppLaunchService _appLaunchService;
-    private readonly Action? _settingsRequestHandler;
+    private readonly Action? _managerRequestHandler;
     private readonly IAppLogger? _logger;
 
     private bool _isVisible;
@@ -35,14 +35,14 @@ public sealed class LauncherWindowController
     public LauncherWindowController(
         MainWindow window,
         IAppLaunchService appLaunchService,
-        Action? settingsRequestHandler = null,
+        Action? managerRequestHandler = null,
         IAppLogger? logger = null)
     {
         _window = window;
         _appWindow = window.AppWindow;
         _rootHost = window.RootHost;
         _appLaunchService = appLaunchService;
-        _settingsRequestHandler = settingsRequestHandler;
+        _managerRequestHandler = managerRequestHandler;
         _logger = logger;
 
         ConfigureWindow();
@@ -101,7 +101,7 @@ public sealed class LauncherWindowController
     {
         _window.Activated += OnWindowActivated;
         _window.ShortcutInvoked += OnShortcutInvoked;
-        _window.SettingsRequested += OnSettingsRequested;
+        _window.ManagerRequested += OnManagerRequested;
         _window.ExitRequested += OnExitRequested;
         _rootHost.KeyDown += OnRootHostKeyDown;
         _window.EscapeKeyboardAccelerator.Invoked += OnEscapeKeyboardAcceleratorInvoked;
@@ -234,9 +234,9 @@ public sealed class LauncherWindowController
         }
     }
 
-    private void OnSettingsRequested(object? sender, EventArgs e)
+    private void OnManagerRequested(object? sender, EventArgs e)
     {
-        _settingsRequestHandler?.Invoke();
+        _managerRequestHandler?.Invoke();
     }
 
     private static void OnExitRequested(object? sender, EventArgs e)

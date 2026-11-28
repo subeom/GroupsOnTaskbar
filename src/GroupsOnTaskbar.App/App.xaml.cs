@@ -18,7 +18,7 @@ public partial class App : Application
 {
     private MainWindow? _mainWindow;
     private LauncherWindowController? _launcherWindowController;
-    private SettingsWindowController? _settingsWindowController;
+    private ManagerWindowController? _managerWindowController;
     private LauncherViewModel? _launcherViewModel;
     private IGroupStore? _groupStore;
     private StartupConfigurationLoader? _startupConfigurationLoader;
@@ -105,16 +105,17 @@ public partial class App : Application
         _launcherWindowController = new LauncherWindowController(
             _mainWindow,
             launchService,
-            () => _settingsWindowController?.Open(),
+            () => _managerWindowController?.Open(),
             _logger);
-        _settingsWindowController = new SettingsWindowController(
+        _managerWindowController = new ManagerWindowController(
             _launcherWindowController,
             _groupStore,
             _entryShortcutSyncService,
             () => _currentConfiguration,
             () => _startupEntryRepairResults,
             () => _startupEntryRepairResults = [],
-            async configuration => _ = await LoadLauncherConfigurationAsync(configuration));
+            async configuration => _ = await LoadLauncherConfigurationAsync(configuration),
+            _logger);
         _mainWindow.AppWindow.Hide();
 
         return Task.CompletedTask;
@@ -215,7 +216,7 @@ public partial class App : Application
                 return;
             }
 
-            _settingsWindowController!.Open();
+            _managerWindowController!.Open();
             return;
         }
 
@@ -368,7 +369,7 @@ public partial class App : Application
             {
                 _mainWindow!.ShowStatus(
                     "Group not found",
-                    $"The requested group ({missingGroupId:D}) no longer exists. Open Settings to choose a current group or inspect the configuration.",
+                    $"The requested group ({missingGroupId:D}) no longer exists. Open Manager to choose a current group or inspect the configuration.",
                     InfoBarSeverity.Warning);
             }
             else

@@ -6,7 +6,7 @@ using GroupsOnTaskbar.Core.Validation;
 
 namespace GroupsOnTaskbar.Windows.Tests;
 
-public sealed class SettingsViewModelShortcutSyncTests
+public sealed class ManagerViewModelShortcutSyncTests
 {
     [Fact]
     public async Task SaveAsync_PersistsConfigurationBeforeSynchronizingExactPreviousEntries()
@@ -27,7 +27,7 @@ public sealed class SettingsViewModelShortcutSyncTests
             PersistWasRequiredBeforeStage = () => store.SaveCallCount == 0,
             PersistWasRequiredBeforeSync = () => store.SaveCallCount == 1
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.SelectedGroup = viewModel.Groups.Single(
             group => group.Id == removed.Id);
         viewModel.DeleteSelectedGroup();
@@ -61,7 +61,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                 @"C:\Start\Taskbar Groups\Group.lnk",
                 "The icon must be repaired.")
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Work";
         viewModel.AddGroup();
 
@@ -87,7 +87,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         };
         var session = new SettingsSession(previous, store, _ => true);
         var service = new RecordingShortcutService();
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Utilities";
         viewModel.AddGroup();
         var firstSnapshot = session.Snapshot;
@@ -131,7 +131,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         };
         var session = new SettingsSession(previous, store, _ => true);
         var service = new RecordingShortcutService();
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Captured";
         viewModel.AddGroup();
         viewModel.AddShortcut("Pinned app", @"C:\Apps\Pinned.exe");
@@ -199,7 +199,7 @@ public sealed class SettingsViewModelShortcutSyncTests
             SaveFailuresRemaining = 1
         };
         var session = new SettingsSession(previous, store, _ => true);
-        var viewModel = new SettingsViewModel(session);
+        var viewModel = new ManagerViewModel(session);
         viewModel.GroupNameInput = "Work";
         viewModel.AddGroup();
         var changes = new List<InteractionStateChange>();
@@ -217,11 +217,11 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.True(viewModel.CanSelectItems);
         Assert.All(
             [
-                nameof(SettingsViewModel.IsSaving),
-                nameof(SettingsViewModel.IsInteractionLocked),
-                nameof(SettingsViewModel.CanEditSettings),
-                nameof(SettingsViewModel.CanSelectItems),
-                nameof(SettingsViewModel.CanSave)
+                nameof(ManagerViewModel.IsSaving),
+                nameof(ManagerViewModel.IsInteractionLocked),
+                nameof(ManagerViewModel.CanEditSettings),
+                nameof(ManagerViewModel.CanSelectItems),
+                nameof(ManagerViewModel.CanSave)
             ],
             propertyName =>
             {
@@ -249,7 +249,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                 new IOException("simulated stage failure"),
                 "The pending Start shortcut deletions could not be recorded.")
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Work";
         viewModel.AddGroup();
 
@@ -288,7 +288,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         };
         var session = new SettingsSession(previous, store, _ => true);
         var service = new RecordingShortcutService();
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.SelectedGroup = viewModel.Groups.Single();
         viewModel.DeleteSelectedGroup();
 
@@ -323,7 +323,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         var store = new RecordingGroupStore(stale);
         var session = new SettingsSession(previous, store, _ => true);
         var service = new RecordingShortcutService();
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Local";
         viewModel.AddGroup();
 
@@ -357,7 +357,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                 @"C:\Start\Taskbar Groups\Added.lnk",
                 "The shortcut needs repair.")
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Added";
         viewModel.AddGroup();
         var saved = await viewModel.SaveAsync();
@@ -422,7 +422,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                     @"C:\Start\Taskbar Groups\Manager.lnk")
             ]
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Added";
         viewModel.AddGroup();
         var added = session.Snapshot.Groups.Single(
@@ -472,7 +472,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                     @"C:\Start\Taskbar Groups\Added.lnk")
             ]
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Added";
         viewModel.AddGroup();
 
@@ -508,7 +508,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                     @"C:\Start\Taskbar Groups\Added.lnk")
             ]
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Added";
         viewModel.AddGroup();
 
@@ -536,7 +536,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         {
             SyncFailuresRemaining = 1
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Added";
         viewModel.AddGroup();
         var added = session.Snapshot.Groups.Single();
@@ -574,7 +574,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                 @"C:\Start\Taskbar Groups\Manager.lnk",
                 new IOException("simulated sync failure"))
         };
-        var viewModel = new SettingsViewModel(session, service, previous);
+        var viewModel = new ManagerViewModel(session, service, previous);
         viewModel.GroupNameInput = "Committed";
         viewModel.AddGroup();
         var saved = await viewModel.SaveAsync();
@@ -601,9 +601,9 @@ public sealed class SettingsViewModelShortcutSyncTests
     }
 
     [Fact]
-    public void ReportEntryShortcutRepairs_PreservesStartupResults()
+    public void SetEntryShortcutRepairResults_PreservesStartupResults()
     {
-        var viewModel = new SettingsViewModel(
+        var viewModel = new ManagerViewModel(
             new SettingsSession(
                 LauncherConfiguration.Empty,
                 new RecordingGroupStore(),
@@ -613,7 +613,7 @@ public sealed class SettingsViewModelShortcutSyncTests
             new IOException("startup repair"),
             "A pending shortcut deletion could not be replayed.");
 
-        viewModel.ReportEntryShortcutRepairs([failure]);
+        viewModel.SetEntryShortcutRepairResults([failure]);
         viewModel.GroupNameInput = "Unsaved";
         viewModel.AddGroup();
 
@@ -632,8 +632,8 @@ public sealed class SettingsViewModelShortcutSyncTests
         var store = new RecordingGroupStore(previous);
         var session = new SettingsSession(previous, store, _ => true);
         var service = new RecordingShortcutService();
-        var viewModel = new SettingsViewModel(session, service, previous);
-        viewModel.ReportEntryShortcutRepairs(
+        var viewModel = new ManagerViewModel(session, service, previous);
+        viewModel.SetEntryShortcutRepairResults(
         [
             EntryShortcutSyncResult.Failed(
                 "entry-shortcut-deletions.json",
@@ -652,7 +652,7 @@ public sealed class SettingsViewModelShortcutSyncTests
     [Fact]
     public void ApplyingSavedConfiguration_LocksAllInteraction()
     {
-        var viewModel = new SettingsViewModel(
+        var viewModel = new ManagerViewModel(
             new SettingsSession(
                 LauncherConfiguration.Empty,
                 new RecordingGroupStore(),
@@ -671,6 +671,119 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.False(viewModel.IsInteractionLocked);
         Assert.True(viewModel.CanEditSettings);
         Assert.True(viewModel.CanSave);
+    }
+
+    [Fact]
+    public void EditCommands_ReturnManagerCommandResults()
+    {
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(
+                LauncherConfiguration.Empty,
+                new RecordingGroupStore(),
+                _ => true));
+
+        var rejected = viewModel.AddGroup();
+        var addedInput = viewModel.GroupNameInput = "Work";
+        var added = viewModel.AddGroup();
+        var deleted = viewModel.DeleteSelectedGroup();
+
+        Assert.False(rejected.Success);
+        Assert.Equal("Work", addedInput);
+        Assert.True(added.Success);
+        Assert.True(deleted.Success);
+        Assert.Empty(viewModel.Groups);
+    }
+
+    [Theory]
+    [InlineData(ConfigurationLoadKind.Corrupt, ManagerState.ConfigCorrupt)]
+    [InlineData(ConfigurationLoadKind.Unreadable, ManagerState.ConfigUnreadable)]
+    [InlineData(ConfigurationLoadKind.UnsupportedSchema, ManagerState.UnsupportedSchema)]
+    public void StartupLoadState_ProjectsManagerState(
+        ConfigurationLoadKind kind,
+        ManagerState expected)
+    {
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(
+                LauncherConfiguration.Empty,
+                new RecordingGroupStore(),
+                _ => true));
+        viewModel.SetStartupLoadState(
+            new ConfigurationLoadState(
+                kind,
+                Configuration: null,
+                "settings-v1.json",
+                ["safe state detail"]));
+
+        Assert.Equal(expected, viewModel.State);
+        Assert.True(viewModel.IsStateBannerOpen);
+        Assert.NotEmpty(viewModel.StateViewModel.Actions);
+        Assert.False(viewModel.CanEditSettings);
+        Assert.False(viewModel.CanSave);
+        viewModel.GroupNameInput = "Blocked";
+        Assert.False(viewModel.AddGroup().Success);
+    }
+
+    [Fact]
+    public void MissingTargetState_OffersExactRepairActions()
+    {
+        var target = new AppShortcut(
+            Guid.NewGuid(),
+            "Missing",
+            @"C:\Apps\Missing.exe",
+            0);
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(
+                    Guid.NewGuid(),
+                    "Work",
+                    0,
+                    [target])
+            ]);
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(
+                configuration,
+                new RecordingGroupStore(configuration),
+                _ => true),
+            entryShortcutSyncService: null,
+            previousConfiguration: configuration,
+            targetExists: _ => false);
+
+        Assert.Equal(ManagerState.MissingTarget, viewModel.State);
+        Assert.Equal(
+            "ManagerMissingTargetState",
+            viewModel.StateMessage.AutomationId);
+        Assert.Collection(
+            viewModel.StateMessage.Actions,
+            reselect => Assert.Equal(
+                ManagerStateAction.ReselectTarget,
+                reselect.Action),
+            remove => Assert.Equal(
+                ManagerStateAction.RemoveTarget,
+                remove.Action));
+    }
+
+    [Fact]
+    public async Task SaveCommandAsync_ReportsFailureWithoutThrowing()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var session = new SettingsSession(
+            previous,
+            new RecordingGroupStore(previous)
+            {
+                SaveFailuresRemaining = 1
+            },
+            _ => true);
+        var viewModel = new ManagerViewModel(session);
+        viewModel.GroupNameInput = "Work";
+        viewModel.AddGroup();
+
+        var result = await viewModel.SaveCommandAsync();
+
+        Assert.False(result.Success);
+        Assert.NotNull(result.Exception);
+        Assert.True(viewModel.HasErrorMessage);
+        Assert.Equal(previous, session.OriginalSnapshot);
     }
 
     private sealed class RecordingShortcutService

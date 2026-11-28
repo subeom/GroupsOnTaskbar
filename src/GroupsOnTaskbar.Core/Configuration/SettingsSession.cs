@@ -6,7 +6,8 @@ public sealed class SettingsSession
 {
     private readonly IGroupStore _groupStore;
     private readonly Func<string, bool> _fileExists;
-    private LauncherConfiguration _originalConfiguration;
+    private readonly LauncherConfiguration _originalSnapshot;
+    private LauncherConfiguration _committedSnapshot;
     private ConfigurationEditor _editor;
 
     public SettingsSession(
@@ -14,21 +15,29 @@ public sealed class SettingsSession
         IGroupStore groupStore,
         Func<string, bool>? fileExists = null)
     {
-        _originalConfiguration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+        ArgumentNullException.ThrowIfNull(configuration);
         _groupStore = groupStore ?? throw new ArgumentNullException(nameof(groupStore));
         _fileExists = fileExists ?? File.Exists;
         _editor = new ConfigurationEditor(configuration, _fileExists);
+        _originalSnapshot = CloneConfiguration(_editor.Snapshot);
+        _committedSnapshot = CloneConfiguration(_originalSnapshot);
     }
 
     public string? ErrorMessage { get; private set; }
 
     public LauncherConfiguration Snapshot => _editor.Snapshot;
 
+    public LauncherConfiguration OriginalSnapshot =>
+        CloneConfiguration(_originalSnapshot);
+
+    public LauncherConfiguration CommittedSnapshot =>
+        CloneConfiguration(_committedSnapshot);
+
     public LauncherConfiguration CommittedConfiguration =>
-        _originalConfiguration;
+        CommittedSnapshot;
 
     public bool HasPendingChanges =>
-        !Snapshot.Equals(_originalConfiguration);
+        !Snapshot.Equals(_committedSnapshot);
 
     public Guid? AddGroup(string name)
         => ExecuteGuidMutation(() => _editor.AddGroup(name));
@@ -80,23 +89,23 @@ public sealed class SettingsSession
 
     public void Cancel()
     {
-        _editor = new ConfigurationEditor(_originalConfiguration, _fileExists);
+        _editor = new ConfigurationEditor(_committedSnapshot, _fileExists);
         ClearError();
     }
 
     public void Rebase(LauncherConfiguration committedConfiguration)
     {
         ArgumentNullException.ThrowIfNull(committedConfiguration);
-        _originalConfiguration = committedConfiguration;
         _editor = new ConfigurationEditor(
             committedConfiguration,
             _fileExists);
+        _committedSnapshot = CloneConfiguration(_editor.Snapshot);
         ClearError();
     }
 
     public Task<LauncherConfiguration> SaveAsync(
         CancellationToken cancellationToken = default)
-        => SaveAsync(_originalConfiguration, cancellationToken);
+        => SaveAsync(_committedSnapshot, cancellationToken);
 
     public Task<LauncherConfiguration> SaveAsync(
         LauncherConfiguration expectedConfiguration,
@@ -178,6 +187,28 @@ public sealed class SettingsSession
     private void ClearError()
     {
         ErrorMessage = null;
+    }
+
+    private static LauncherConfiguration CloneConfiguration(
+        LauncherConfiguration configuration)
+    {
+        return configuration with
+        {
+            Groups = configuration.Groups
+                .Select(group => group with
+                {
+                    Shortcuts = group.Shortcuts
+                        .Select(shortcut => shortcut with
+                        {
+                            PlatformBindings =
+                                shortcut.PlatformBindings with { }
+                        })
+                        .ToArray()
+                })
+                .ToArray(),
+            FeatureContractVersions =
+                [.. configuration.FeatureContractVersions]
+        };
     }
 
     private static string ToUserFacingMessage(ArgumentException exception)

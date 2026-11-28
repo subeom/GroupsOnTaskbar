@@ -192,7 +192,7 @@
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     MaxWidth="260"
                                     Style="{ThemeResource BodyTextBlockStyle}"
-                                    Text="Open Settings to add apps to this group."
+                                    Text="Open Manager to add apps to this group."
                                     TextAlignment="Center"
                                     TextWrapping="WrapWholeWords" />
                             </StackPanel>
@@ -207,15 +207,15 @@
                         </Grid.ColumnDefinitions>
 
                         <Button
-                            x:Name="SettingsButton"
+                            x:Name="ManagerButton"
                             Grid.Column="1"
-                            AutomationProperties.AutomationId="SettingsButton"
-                            AutomationProperties.Name="Open settings"
-                            ToolTipService.ToolTip="Open settings"
-                            Click="OnSettingsButtonClick">
+                            AutomationProperties.AutomationId="ManagerButton"
+                            AutomationProperties.Name="Open Manager"
+                            ToolTipService.ToolTip="Open Manager"
+                            Click="OnManagerButtonClick">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <SymbolIcon Symbol="Setting" />
-                                <TextBlock Text="Settings" />
+                                <TextBlock Text="Manager" />
                             </StackPanel>
                         </Button>
 
