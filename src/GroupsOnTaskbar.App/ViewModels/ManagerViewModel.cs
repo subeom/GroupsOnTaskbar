@@ -285,6 +285,26 @@ public sealed class ManagerViewModel : ObservableObject
         && SelectedGroup is not null
         && !HasPendingChanges;
 
+    public bool CanExecuteStateAction(ManagerStateAction action)
+    {
+        if (IsInteractionLocked)
+        {
+            return false;
+        }
+
+        return action switch
+        {
+            ManagerStateAction.AddGroup => CanEditSettings,
+            ManagerStateAction.ReselectTarget => CanReselectShortcut,
+            ManagerStateAction.RemoveTarget => CanDeleteShortcut,
+            ManagerStateAction.PreviewFan => CanPreviewFan,
+            ManagerStateAction.RepairEntry => CanSave,
+            ManagerStateAction.OpenEntryFolder => true,
+            ManagerStateAction.Exit => true,
+            _ => false
+        };
+    }
+
     public bool HasCommittedSave
     {
         get => _hasCommittedSave;

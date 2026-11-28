@@ -74,7 +74,7 @@ launcher recovery dialog above.
 - [ ] With no settings file, the Manager opens its normal **No groups yet**
       state instead of showing a startup dialog or exiting.
 - [ ] A loaded or migrated configuration opens the normal editable Manager and
-      reconciles Start entries without another settings-file read.
+      reconciles Start entries from a fresh read held under the shortcut-sync lease.
 - [ ] Corrupt JSON opens the **Settings are corrupt** state in the Manager.
 - [ ] An unreadable settings path opens the **Settings are unreadable** state in
       the Manager.

@@ -141,7 +141,13 @@ public sealed partial class ManagerWindow : Window
         GroupsRepeater.ItemsSource = ViewModel.Groups;
         ShortcutsRepeater.ItemsSource = ViewModel.Shortcuts;
         StateActionsRepeater.ItemsSource =
-            ViewModel.StateViewModel.Actions;
+            ViewModel.StateViewModel.Actions
+                .Select(action => action with
+                {
+                    IsEnabled = ViewModel.CanExecuteStateAction(
+                        action.Action)
+                })
+                .ToArray();
         SelectedGroupHost.Content = ViewModel.SelectedGroup;
     }
 
@@ -340,7 +346,8 @@ public sealed partial class ManagerWindow : Window
         object sender,
         RoutedEventArgs e)
     {
-        if (GetStateAction(sender) is not { } action)
+        if (GetStateAction(sender) is not { } action
+            || !ViewModel.CanExecuteStateAction(action.Action))
         {
             return;
         }
