@@ -165,6 +165,54 @@ public sealed class ManagerPresentationTests
             StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Manager_direct_save_checks_locked_state_before_saving()
+    {
+        var source = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "ViewModels",
+                "ManagerViewModel.cs"));
+        var saveStart = source.IndexOf(
+            "public async Task<LauncherConfiguration> SaveAsync(",
+            StringComparison.Ordinal);
+        Assert.True(saveStart >= 0);
+        var commandStart = source.IndexOf(
+            "public async Task<ManagerCommandResult> SaveCommandAsync(",
+            saveStart,
+            StringComparison.Ordinal);
+
+        Assert.True(commandStart > saveStart);
+        var saveMethod = source[saveStart..commandStart];
+        Assert.All(
+            [
+                "ManagerState.RuntimeUnavailable",
+                "ManagerState.ConfigCorrupt",
+                "ManagerState.ConfigUnreadable",
+                "ManagerState.UnsupportedSchema"
+            ],
+            state => Assert.Contains(
+                state,
+                saveMethod,
+                StringComparison.Ordinal));
+        Assert.Contains(
+            "Manager editing is unavailable until the current state is resolved.",
+            saveMethod,
+            StringComparison.Ordinal);
+        Assert.True(
+            saveMethod.IndexOf(
+                "if (State is ManagerState.RuntimeUnavailable",
+                StringComparison.Ordinal)
+            < saveMethod.IndexOf(
+                "IsSaving = true;",
+                StringComparison.Ordinal));
+        Assert.Contains(
+            "if (IsSaving)",
+            saveMethod,
+            StringComparison.Ordinal);
+    }
+
     private static LauncherConfiguration GetConfigurationSnapshot(
         SettingsSession session,
         string propertyName)

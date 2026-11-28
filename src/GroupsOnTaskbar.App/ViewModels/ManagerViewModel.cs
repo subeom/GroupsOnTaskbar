@@ -656,6 +656,15 @@ public sealed class ManagerViewModel : ObservableObject
     public async Task<LauncherConfiguration> SaveAsync(
         CancellationToken cancellationToken = default)
     {
+        if (State is ManagerState.RuntimeUnavailable
+            or ManagerState.ConfigCorrupt
+            or ManagerState.ConfigUnreadable
+            or ManagerState.UnsupportedSchema)
+        {
+            throw new InvalidOperationException(
+                "Manager editing is unavailable until the current state is resolved.");
+        }
+
         if (IsSaving)
         {
             throw new InvalidOperationException(

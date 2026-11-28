@@ -723,6 +723,56 @@ public sealed class ManagerViewModelShortcutSyncTests
         Assert.False(viewModel.AddGroup().Success);
     }
 
+    [Theory]
+    [InlineData(ManagerState.RuntimeUnavailable)]
+    [InlineData(ManagerState.ConfigCorrupt)]
+    [InlineData(ManagerState.ConfigUnreadable)]
+    [InlineData(ManagerState.UnsupportedSchema)]
+    public async Task SaveAsync_LockedStateRejectsWithoutPersisting(
+        ManagerState state)
+    {
+        var store = new RecordingGroupStore();
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(
+                LauncherConfiguration.Empty,
+                store,
+                _ => true));
+
+        if (state == ManagerState.RuntimeUnavailable)
+        {
+            viewModel.SetRuntimeUnavailable(
+                "Taskbar Groups runtime could not be inspected.");
+        }
+        else
+        {
+            var loadKind = state switch
+            {
+                ManagerState.ConfigCorrupt => ConfigurationLoadKind.Corrupt,
+                ManagerState.ConfigUnreadable =>
+                    ConfigurationLoadKind.Unreadable,
+                ManagerState.UnsupportedSchema =>
+                    ConfigurationLoadKind.UnsupportedSchema,
+                _ => throw new ArgumentOutOfRangeException(nameof(state), state, null)
+            };
+            viewModel.SetStartupLoadState(
+                new ConfigurationLoadState(
+                    loadKind,
+                    Configuration: null,
+                    "settings-v1.json",
+                    ["private state detail"]));
+        }
+
+        Assert.Equal(state, viewModel.State);
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => viewModel.SaveAsync());
+
+        Assert.Equal(
+            "Manager editing is unavailable until the current state is resolved.",
+            exception.Message);
+        Assert.Equal(0, store.SaveCallCount);
+        Assert.False(viewModel.IsSaving);
+    }
+
     [Fact]
     public void MissingTargetState_OffersExactRepairActions()
     {

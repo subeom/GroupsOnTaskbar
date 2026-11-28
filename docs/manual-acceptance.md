@@ -48,12 +48,12 @@ Run these checks on a Windows 11 x64 desktop with the .NET 10 SDK installed.
 ## Display and accessibility
 
 - [ ] Light theme and dark theme both render correctly.
-- [ ] 100%, 150%, and 200% Windows text scaling remain usable; Settings scrolls
-      instead of clipping.
+- [ ] 100%, 150%, and 200% Windows text scaling remain usable; the Taskbar
+      Groups Manager scrolls instead of clipping.
 - [ ] With two monitors, clicking the pin on each monitor keeps the launcher
       inside that monitor's work area.
 - [ ] Keyboard only: group selection, arrow navigation, `Enter` to launch,
-      Settings, Save, Cancel, and `Esc` all work with visible focus.
+      Manager, Save, Cancel, and `Esc` all work with visible focus.
 
 ## Recovery
 
@@ -91,20 +91,32 @@ The portable `ManagerUiContractTests` and manager-state source tests inspect
 XAML and routing contracts. They do not launch native WinUI controls and must
 not be reported as native UI Automation coverage.
 
-On an actual Windows 11 x64 desktop, run the native smoke gate against the
-published executable:
+On an actual Windows 11 x64 desktop, run the complete native release gate
+against the published executable:
 
 ```powershell
-pwsh -File scripts/Verify-ManagerUi.ps1 `
+pwsh -NoProfile -File .\scripts\Verify-ManagerUi.ps1 `
   -AppPath .\artifacts\publish\win-x64\GroupsOnTaskbar.App.exe `
   -State All
 ```
 
+To run only the 10-cycle save/reopen gate:
+
+```powershell
+pwsh -NoProfile -File .\scripts\Verify-ManagerUi.ps1 `
+  -AppPath .\artifacts\publish\win-x64\GroupsOnTaskbar.App.exe `
+  -State RoundTrip
+```
+
 The `scripts/Verify-ManagerUi.ps1` gate refuses non-Windows hosts and refuses
 to run while another `GroupsOnTaskbar.App` process is active. It temporarily
-stages Corrupt, Unreadable, and UnsupportedSchema settings states, discovers
-the real WinUI Manager through Windows UI Automation, invokes each state Exit
-action, and restores the original settings file in `finally`.
+stages Corrupt, Unreadable, and UnsupportedSchema settings states, invokes each
+state Exit action through native Windows UI Automation, and restores the
+original settings file in `finally`. `State All` also stages a valid v2 file,
+drives groups **A** and **B**, verifies each group's two accessible app names,
+reorders the second group, saves, reopens, and repeats for 10 cycles. A
+successful run prints exactly `MANAGER_UIA_OK` after its final persisted-order
+check.
 
 - [ ] Task 20 native UIA gate completed successfully on a real Windows 11 x64
       host. Leave this unchecked until the command above is actually run there.

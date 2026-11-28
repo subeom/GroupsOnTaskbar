@@ -45,4 +45,41 @@ public sealed class NativeManagerUiGateTests
             acceptance,
             StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Native_Manager_UIA_gate_covers_ten_save_reopen_round_trips()
+    {
+        var script = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "scripts",
+                "Verify-ManagerUi.ps1"));
+
+        Assert.All(
+            [
+                "\"RoundTrip\"",
+                "for ($cycle = 1; $cycle -le 10; $cycle++)",
+                "-Name \"A\"",
+                "-Name \"B\"",
+                "-AutomationId \"ManagerGroupsRepeater\"",
+                "-AutomationId \"ManagerShortcutsRepeater\"",
+                "-AutomationId \"ManagerMoveGroupUpButton\"",
+                "-AutomationId \"ManagerSaveButton\"",
+                "-Value \"ManagerCancelButton\"",
+                "Get-UiButtonChildOrder",
+                "Assert-PersistedGroupOrder",
+                "MANAGER_UIA_OK"
+            ],
+            contract => Assert.Contains(
+                contract,
+                script,
+                StringComparison.Ordinal));
+        Assert.Contains(
+            "-ExpectedNames $expectedOrder",
+            script,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "-ExpectedNames $reordered",
+            script,
+            StringComparison.Ordinal);
+    }
 }
