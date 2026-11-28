@@ -2,7 +2,7 @@ using System.Xml.Linq;
 
 namespace GroupsOnTaskbar.Windows.Tests;
 
-public sealed class UiAutomationTests
+public sealed class ManagerUiContractTests
 {
     [Fact]
     public void Manager_UIA_contract_uses_repeaters_with_stable_item_names()

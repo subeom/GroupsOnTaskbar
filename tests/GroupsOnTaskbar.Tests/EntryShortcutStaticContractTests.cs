@@ -500,8 +500,9 @@ public sealed class EntryShortcutStaticContractTests
             appSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "viewModel.SetEntryShortcutRepairResults(\n"
-            + "                _getStartupEntryRepairResults());",
+            "viewModel.SetStartupLoadState(\n"
+            + "            startupLoadState,\n"
+            + "            _getStartupEntryRepairResults());",
             controllerSource,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -620,14 +621,20 @@ public sealed class EntryShortcutStaticContractTests
             ".ReconcileAsync(configuration)",
             appSource,
             StringComparison.Ordinal);
+        var launcherLoad = appSource.IndexOf(
+            "private async Task<bool> LoadLauncherConfigurationAsync",
+            StringComparison.Ordinal);
         var reconcile = appSource.IndexOf(
             ".ReconcileLatestAsync(",
+            launcherLoad,
             StringComparison.Ordinal);
         var presentation = appSource.IndexOf(
             "_currentConfiguration = configuration;",
+            launcherLoad,
             StringComparison.Ordinal);
         var suppliedGuard = appSource.IndexOf(
             "if (!configurationWasSupplied)",
+            launcherLoad,
             StringComparison.Ordinal);
         Assert.True(
             suppliedGuard >= 0
@@ -716,18 +723,23 @@ public sealed class EntryShortcutStaticContractTests
         var managerRoute = appSource.IndexOf(
             "AppRuntimeContext.Options.Mode == ApplicationMode.Manager",
             StringComparison.Ordinal);
-        var loadConfiguration = appSource.IndexOf(
-            "if (!await LoadLauncherConfigurationAsync())",
+        var entryHostGuard = appSource.IndexOf(
+            "if (AppRuntimeContext.Options.Mode != ApplicationMode.EntryHost)",
             managerRoute,
             StringComparison.Ordinal);
         var openManager = appSource.IndexOf(
-            "_managerWindowController!.Open();",
+            "await OpenManagerAsync();",
             managerRoute,
             StringComparison.Ordinal);
 
         Assert.True(managerRoute >= 0);
-        Assert.True(loadConfiguration > managerRoute);
-        Assert.True(openManager > loadConfiguration);
+        Assert.True(entryHostGuard > managerRoute);
+        Assert.True(openManager > managerRoute);
+        Assert.True(openManager < entryHostGuard);
+        Assert.DoesNotContain(
+            "LoadLauncherConfigurationAsync",
+            appSource[managerRoute..entryHostGuard],
+            StringComparison.Ordinal);
         Assert.DoesNotContain(
             "_managerWindowController.Open(_currentConfiguration)",
             appSource,

@@ -55,6 +55,17 @@ public sealed class ManagerWindowController
     }
 
     public void Open()
+        => Open(startupLoadState: null);
+
+    public void Open(ConfigurationLoadState? startupLoadState = null)
+        => OpenCore(startupLoadState, runtimeUnavailableMessage: null);
+
+    public void OpenRuntimeUnavailable(string? message)
+        => OpenCore(startupLoadState: null, message);
+
+    private void OpenCore(
+        ConfigurationLoadState? startupLoadState,
+        string? runtimeUnavailableMessage)
     {
         _launcherWindowController.SuppressDeactivationHide = true;
 
@@ -64,6 +75,10 @@ public sealed class ManagerWindowController
 
             if (_managerWindow is not null)
             {
+                SetManagerState(
+                    _managerWindow.ViewModel,
+                    startupLoadState,
+                    runtimeUnavailableMessage);
                 _managerWindow.Activate();
                 return;
             }
@@ -76,8 +91,10 @@ public sealed class ManagerWindowController
                 session,
                 _entryShortcutSyncService,
                 currentConfiguration);
-            viewModel.SetEntryShortcutRepairResults(
-                _getStartupEntryRepairResults());
+            SetManagerState(
+                viewModel,
+                startupLoadState,
+                runtimeUnavailableMessage);
             var window = new ManagerWindow(viewModel);
             window.SaveCompletedAsync =
                 args => OnSaveCompletedAsync(window, args);
@@ -98,6 +115,17 @@ public sealed class ManagerWindowController
         {
             _launcherWindowController.SuppressDeactivationHide = false;
         }
+    }
+
+    private void SetManagerState(
+        ManagerViewModel viewModel,
+        ConfigurationLoadState? startupLoadState,
+        string? runtimeUnavailableMessage)
+    {
+        viewModel.SetStartupLoadState(
+            startupLoadState,
+            _getStartupEntryRepairResults());
+        viewModel.SetRuntimeUnavailable(runtimeUnavailableMessage);
     }
 
     private async Task OnSaveCompletedAsync(

@@ -211,12 +211,7 @@ public partial class App : Application
         if (AppRuntimeContext.Options.Mode == ApplicationMode.Manager
             && requestedGroupId is null)
         {
-            if (!await LoadLauncherConfigurationAsync())
-            {
-                return;
-            }
-
-            _managerWindowController!.Open();
+            await OpenManagerAsync();
             return;
         }
 
@@ -226,6 +221,148 @@ public partial class App : Application
         }
 
         await ToggleLauncherAsync(requestedGroupId);
+    }
+
+    private async Task OpenManagerAsync()
+    {
+        await EnsureLauncherWindowAsync();
+        await _configurationLoadGate.WaitAsync();
+        try
+        {
+            if (_isExiting
+                || _groupStore is null
+                || _managerWindowController is null
+                || _entryShortcutSyncService is null)
+            {
+                return;
+            }
+
+            ConfigurationLoadState state;
+            try
+            {
+                state = await _groupStore.LoadStateAsync();
+                if (state is null)
+                {
+                    throw new IOException(
+                        "The settings store did not return a configuration load state.");
+                }
+            }
+            catch (Exception exception)
+            {
+                await OpenManagerRuntimeUnavailableAsync(exception);
+                return;
+            }
+
+            switch (state.Kind)
+            {
+                case ConfigurationLoadKind.Loaded
+                    or ConfigurationLoadKind.MigratedFromV1:
+                    if (state.Configuration is null)
+                    {
+                        await OpenManagerRuntimeUnavailableAsync(
+                            new IOException(
+                                "The settings store reported a loaded configuration without configuration data."));
+                        return;
+                    }
+
+                    _currentConfiguration = state.Configuration;
+                    await ReconcileManagerEntriesAsync(
+                        state.Configuration);
+                    _managerWindowController.Open(state);
+                    return;
+                case ConfigurationLoadKind.Missing:
+                    _currentConfiguration = LauncherConfiguration.Empty;
+                    await ReconcileManagerEntriesAsync(
+                        LauncherConfiguration.Empty);
+                    _managerWindowController.Open(state);
+                    return;
+                case ConfigurationLoadKind.Corrupt
+                    or ConfigurationLoadKind.Unreadable
+                    or ConfigurationLoadKind.UnsupportedSchema:
+                    _managerWindowController.Open(state);
+                    return;
+                default:
+                    await OpenManagerRuntimeUnavailableAsync(
+                        new InvalidOperationException(
+                            $"The settings store reported an unknown load state ({(int)state.Kind})."));
+                    return;
+            }
+        }
+        finally
+        {
+            _configurationLoadGate.Release();
+        }
+    }
+
+    private async Task ReconcileManagerEntriesAsync(
+        LauncherConfiguration configuration)
+    {
+        try
+        {
+            var reconcileResult =
+                await _entryShortcutSyncService!
+                    .ReconcileLatestAsync(
+                        _ => Task.FromResult(configuration));
+            _startupEntryRepairResults =
+                reconcileResult.SyncResults
+                    .Where(result => !result.IsSuccess)
+                    .ToArray();
+            var repairMessages = _startupEntryRepairResults
+                .Select(result => result.SafeMessage
+                    ?? "A Start shortcut could not be synchronized.")
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (repairMessages.Length > 0 && _logger is not null)
+            {
+                try
+                {
+                    await _logger.WriteAsync(
+                        nameof(App),
+                        $"Manager entry shortcut reconciliation requires repair. {string.Join(" ", repairMessages)}");
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            if (_logger is not null)
+            {
+                try
+                {
+                    await _logger.WriteAsync(nameof(App), exception);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            _startupEntryRepairResults =
+            [
+                EntryShortcutSyncResult.Failed(
+                    "manager-entry-shortcut-reconcile",
+                    exception,
+                    "The Manager could not reconcile Start entries.")
+            ];
+        }
+    }
+
+    private async Task OpenManagerRuntimeUnavailableAsync(Exception exception)
+    {
+        if (_logger is not null)
+        {
+            try
+            {
+                await _logger.WriteAsync(nameof(App), exception);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        _managerWindowController!.OpenRuntimeUnavailable(
+            "Taskbar Groups could not inspect the current settings state. Review the application log, then restart the Manager.");
     }
 
     private async Task ToggleLauncherAsync(Guid? requestedGroupId = null)

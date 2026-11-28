@@ -65,6 +65,50 @@ Run these checks on a Windows 11 x64 desktop with the .NET 10 SDK installed.
 - [ ] Making the settings file unreadable (for example by denying access) shows
       "Settings could not be opened" and exits without overwriting the file.
 
+## Manager state reachability
+
+These checks apply when the Taskbar Groups Manager shortcut launches
+`GroupsOnTaskbar.App.exe --manager`. They are separate from the generic group
+launcher recovery dialog above.
+
+- [ ] With no settings file, the Manager opens its normal **No groups yet**
+      state instead of showing a startup dialog or exiting.
+- [ ] A loaded or migrated configuration opens the normal editable Manager and
+      reconciles Start entries without another settings-file read.
+- [ ] Corrupt JSON opens the **Settings are corrupt** state in the Manager.
+- [ ] An unreadable settings path opens the **Settings are unreadable** state in
+      the Manager.
+- [ ] An unsupported schema opens the **Settings schema is unsupported** state
+      in the Manager.
+- [ ] Each locked state offers its exact Exit action, remains non-editable, and
+      leaves the settings source unchanged.
+- [ ] A failure to inspect load state opens the Manager runtime-unavailable state
+      rather than triggering the group launcher's generic recovery or exit.
+
+## Windows-only native UIA release gate
+
+The portable `ManagerUiContractTests` and manager-state source tests inspect
+XAML and routing contracts. They do not launch native WinUI controls and must
+not be reported as native UI Automation coverage.
+
+On an actual Windows 11 x64 desktop, run the native smoke gate against the
+published executable:
+
+```powershell
+pwsh -File scripts/Verify-ManagerUi.ps1 `
+  -AppPath .\artifacts\publish\win-x64\GroupsOnTaskbar.App.exe `
+  -State All
+```
+
+The `scripts/Verify-ManagerUi.ps1` gate refuses non-Windows hosts and refuses
+to run while another `GroupsOnTaskbar.App` process is active. It temporarily
+stages Corrupt, Unreadable, and UnsupportedSchema settings states, discovers
+the real WinUI Manager through Windows UI Automation, invokes each state Exit
+action, and restores the original settings file in `finally`.
+
+- [ ] Task 20 native UIA gate completed successfully on a real Windows 11 x64
+      host. Leave this unchecked until the command above is actually run there.
+
 Taskbar Groups stores per-user local data under:
 
 - Configuration: `%LOCALAPPDATA%\GroupsOnTaskbar\settings-v1.json`

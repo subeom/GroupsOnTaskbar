@@ -2,7 +2,7 @@ using System.Xml.Linq;
 
 namespace GroupsOnTaskbar.Tests;
 
-public sealed class ManagerUiStaticContractTests
+public sealed class ManagerUiContractTests
 {
     [Fact]
     public void Manager_repeaters_disable_selection_while_saving()
