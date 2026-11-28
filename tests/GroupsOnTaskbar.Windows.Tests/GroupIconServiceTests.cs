@@ -186,27 +186,223 @@ public sealed class GroupIconServiceTests
     }
 
     [Fact]
+    public async Task Shortcut_link_explicit_icon_wins_before_other_sources()
+    {
+        using var files = new TestFiles();
+        var pixels = CreatePixels(48, 48, 0xe0, 0x70, 0x20, 0xff);
+        var extractor = new RecordingIconExtractor
+        {
+            ExplicitLink = (_, _) => pixels
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            @"C:\Apps\Launcher.lnk",
+            @"C:\Apps\Target.exe");
+
+        var asset = await service.GetIconAssetAsync(shortcut);
+
+        Assert.False(asset!.IsGeneric);
+        Assert.Equal(pixels, asset.RgbaPixels);
+        Assert.Equal(
+            [@"explicit:C:\Apps\Launcher.lnk:48"],
+            extractor.Calls);
+    }
+
+    [Fact]
+    public async Task Shortcut_link_extraction_uses_resolved_target_before_link_fallback()
+    {
+        using var files = new TestFiles();
+        var logger = new CapturingLogger();
+        var extractor = new RecordingIconExtractor
+        {
+            ExplicitLink = (_, _) => throw new FileNotFoundException(
+                "The configured link icon is unavailable.")
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            logger,
+            extractor);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            @"C:/Apps/./Launcher.lnk",
+            @"C:\Apps\Target.exe");
+
+        var asset = await service.GetIconAssetAsync(shortcut);
+
+        Assert.True(asset!.IsGeneric);
+        Assert.Equal(
+            [
+                @"explicit:C:\Apps\Launcher.lnk:48",
+                @"shell:C:\Apps\Target.exe:48",
+                @"shell:C:\Apps\Launcher.lnk:48"
+            ],
+            extractor.Calls);
+        Assert.NotEmpty(asset.Fingerprint);
+        Assert.Single(logger.Exceptions);
+    }
+
+    [Fact]
+    public async Task Shortcut_link_explicit_failure_does_not_skip_resolved_target()
+    {
+        using var files = new TestFiles();
+        var logger = new CapturingLogger();
+        var pixels = CreatePixels(48, 48, 0x10, 0x80, 0xe0, 0xff);
+        var extractor = new RecordingIconExtractor
+        {
+            ExplicitLink = (_, _) => throw new IOException(
+                "The configured link icon could not be read."),
+            Shell = (path, _) => path.Equals(
+                @"C:\Apps\Target.exe",
+                StringComparison.Ordinal)
+                ? pixels
+                : null
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            logger,
+            extractor);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            @"C:\Apps\Launcher.lnk",
+            @"C:\Apps\Target.exe");
+
+        var asset = await service.GetIconAssetAsync(shortcut);
+
+        Assert.False(asset!.IsGeneric);
+        Assert.Equal(pixels, asset.RgbaPixels);
+        Assert.Equal(
+            [
+                @"explicit:C:\Apps\Launcher.lnk:48",
+                @"shell:C:\Apps\Target.exe:48"
+            ],
+            extractor.Calls);
+        Assert.Empty(logger.Exceptions);
+    }
+
+    [Fact]
+    public async Task Shortcut_link_without_resolved_path_derives_target_before_fallback()
+    {
+        using var files = new TestFiles();
+        var pixels = CreatePixels(48, 48, 0x20, 0xd0, 0x60, 0xff);
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => @"C:/Apps/./Target.exe",
+            ExplicitLink = (_, _) => null,
+            Shell = (path, _) => path.Equals(
+                @"C:\Apps\Target.exe",
+                StringComparison.Ordinal)
+                ? pixels
+                : null
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            @"C:\Apps\Launcher.lnk",
+            resolvedTargetPath: null);
+
+        var asset = await service.GetIconAssetAsync(shortcut);
+
+        Assert.False(asset!.IsGeneric);
+        Assert.Equal(
+            [@"C:\Apps\Launcher.lnk"],
+            extractor.ResolutionCalls);
+        Assert.Equal(
+            [
+                @"explicit:C:\Apps\Launcher.lnk:48",
+                @"shell:C:\Apps\Target.exe:48"
+            ],
+            extractor.Calls);
+    }
+
+    [Fact]
+    public async Task Shortcut_exe_without_resolved_target_uses_original_path_once()
+    {
+        using var files = new TestFiles();
+        var pixels = CreatePixels(48, 48, 0xe0, 0x70, 0x20, 0xff);
+        var extractor = new RecordingIconExtractor
+        {
+            Shell = (_, _) => pixels
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor);
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.Executable,
+            @"C:/Apps/./Target.exe",
+            resolvedTargetPath: null);
+
+        var asset = await service.GetIconAssetAsync(shortcut);
+
+        Assert.False(asset!.IsGeneric);
+        Assert.Equal(
+            [@"shell:C:\Apps\Target.exe:48"],
+            extractor.Calls);
+    }
+
+    [Fact]
     public async Task Shortcut_icon_fingerprint_is_stable_after_cache_hit()
     {
         using var files = new TestFiles();
         var logger = new CapturingLogger();
-        var service = new ShortcutIconService(files.Root, logger);
-        var processPath = Environment.ProcessPath
-            ?? throw new InvalidOperationException(
-                "The Windows test process path is unavailable.");
+        var pixels = CreatePixels(48, 48, 0x40, 0x90, 0xd0, 0xff);
+        var extractor = new RecordingIconExtractor
+        {
+            Shell = (_, _) => pixels
+        };
+        var cacheReads = 0;
+        var hooks = new ShortcutIconServiceTestHooks
+        {
+            ReadCachedPixelsAsync = (cachePath, _) =>
+            {
+                cacheReads++;
+                return Task.FromResult(
+                    File.Exists(cachePath)
+                        ? pixels
+                        : null);
+            }
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            logger,
+            extractor,
+            hooks);
+        var targetPath = @"C:\Apps\Target.exe";
         var lastWriteUtc = new DateTimeOffset(
-            File.GetLastWriteTimeUtc(processPath));
+            2026,
+            8,
+            18,
+            12,
+            30,
+            0,
+            TimeSpan.Zero);
 
         var extracted = await service.GetIconAssetAsync(
-            processPath,
+            targetPath,
             lastWriteUtc);
         var cached = await service.GetIconAssetAsync(
-            processPath,
+            targetPath,
             lastWriteUtc);
 
         Assert.False(extracted.IsGeneric);
         Assert.Equal(extracted.Fingerprint, cached.Fingerprint);
         Assert.Equal(extracted.RgbaPixels, cached.RgbaPixels);
+        Assert.Equal(2, cacheReads);
+        Assert.Equal(
+            [@"shell:C:\Apps\Target.exe:48"],
+            extractor.Calls);
         Assert.Empty(logger.Exceptions);
     }
 
@@ -288,19 +484,29 @@ public sealed class GroupIconServiceTests
             GroupIconAppearance.Default);
 
     private static AppShortcut CreateShortcut(int order)
+        => CreateShortcut(
+            order,
+            WindowsTargetKind.Executable,
+            $@"C:\Apps\Target-{order + 1}.exe",
+            resolvedTargetPath: $@"C:\Apps\Target-{order + 1}.exe");
+
+    private static AppShortcut CreateShortcut(
+        int order,
+        WindowsTargetKind kind,
+        string path,
+        string? resolvedTargetPath)
     {
         var id = Guid.Parse(
             $"10000000-0000-0000-0000-{order + 1:D12}");
-        var path = $@"C:\Apps\Target-{order + 1}.exe";
         return new(
             id,
             $"Target {order + 1}",
             order,
             new TargetPlatformBindings(
                 new WindowsTargetBinding(
-                    WindowsTargetKind.Executable,
+                    kind,
                     path,
-                    path,
+                    resolvedTargetPath,
                     null),
                 null));
     }
@@ -359,6 +565,44 @@ public sealed class GroupIconServiceTests
                 Assets.TryGetValue(shortcut.Id, out var asset)
                     ? asset
                     : null);
+    }
+
+    private sealed class RecordingIconExtractor : IWindowsIconExtractor
+    {
+        public Func<string, int, byte[]?> ExplicitLink { get; init; } =
+            (_, _) => null;
+
+        public Func<string, int, byte[]?> Shell { get; init; } =
+            (_, _) => null;
+
+        public Func<string, string?> ResolveTarget { get; init; } =
+            _ => null;
+
+        public List<string> Calls { get; } = [];
+
+        public List<string> ResolutionCalls { get; } = [];
+
+        public byte[]? ExtractExplicitLinkIcon(
+            string shortcutPath,
+            int iconSize)
+        {
+            Calls.Add($"explicit:{shortcutPath}:{iconSize}");
+            return ExplicitLink(shortcutPath, iconSize);
+        }
+
+        public byte[]? ExtractShellIcon(
+            string path,
+            int iconSize)
+        {
+            Calls.Add($"shell:{path}:{iconSize}");
+            return Shell(path, iconSize);
+        }
+
+        public string? ResolveLinkTargetPath(string shortcutPath)
+        {
+            ResolutionCalls.Add(shortcutPath);
+            return ResolveTarget(shortcutPath);
+        }
     }
 
     private sealed class TestFiles : IDisposable
