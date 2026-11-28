@@ -89,6 +89,96 @@ public sealed class EntryShortcutServiceGuardTests
         Assert.Equal(1, NativeMethods.ShellLinkCreationCount);
     }
 
+    [Fact]
+    public async Task SaveAndSyncAsync_SerializesDifferentServiceInstances()
+    {
+        using var files = new TestFiles();
+        using var staged = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var secondLeaseAttempted = new ManualResetEventSlim();
+        var saveEntries = 0;
+        var firstService = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                AfterDeletionIntentsStaged = () =>
+                {
+                    staged.Set();
+                    release.Wait();
+                }
+            });
+        var secondService = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeSyncLeaseAcquire = secondLeaseAttempted.Set
+            });
+        var first = Task.Run(
+            () => firstService.SaveAndSyncAsync(
+                LauncherConfiguration.Empty,
+                LauncherConfiguration.Empty,
+                _ =>
+                {
+                    Interlocked.Increment(ref saveEntries);
+                    return Task.FromResult(
+                        LauncherConfiguration.Empty);
+                }));
+
+        Assert.True(staged.Wait(TimeSpan.FromSeconds(5)));
+        var second = Task.Run(
+            () => secondService.SaveAndSyncAsync(
+                LauncherConfiguration.Empty,
+                LauncherConfiguration.Empty,
+                _ =>
+                {
+                    Interlocked.Increment(ref saveEntries);
+                    return Task.FromResult(
+                        LauncherConfiguration.Empty);
+                }));
+        Assert.True(
+            secondLeaseAttempted.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, Volatile.Read(ref saveEntries));
+
+        release.Set();
+        var firstResult = await first;
+        var secondResult = await second;
+
+        Assert.True(firstResult.StageResult.IsSuccess);
+        Assert.True(secondResult.StageResult.IsSuccess);
+        Assert.Equal(2, Volatile.Read(ref saveEntries));
+    }
+
+    [Fact]
+    public async Task ReconcileAsync_ClearsStagedMissingDeletionOnRestart()
+    {
+        using var files = new TestFiles();
+        var removed = new AppGroup(
+            Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e"),
+            "Removed",
+            0,
+            []);
+        var previous = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [removed]);
+        var stagingService = files.CreateService();
+        Assert.True(
+            stagingService.StageDeletionIntents(
+                previous,
+                LauncherConfiguration.Empty).IsSuccess);
+        var restartedService = files.CreateService();
+
+        var results = await restartedService.ReconcileAsync(
+            LauncherConfiguration.Empty);
+
+        Assert.Contains(
+            results,
+            result => result.Path.EndsWith(
+                removed.EntryFileName,
+                StringComparison.OrdinalIgnoreCase)
+                && result.IsSuccess);
+        Assert.Empty(
+            new EntryShortcutDeletionLedger(
+                files.DeletionLedgerPath).Load());
+    }
+
     private static byte[] WriteSentinel(string path)
     {
         byte[] sentinel =
@@ -120,6 +210,10 @@ public sealed class EntryShortcutServiceGuardTests
             IconPath = Path.Combine(Root, "AppIcon.ico");
             File.WriteAllText(ExecutablePath, "test-host");
             File.WriteAllText(IconPath, "test-icon");
+            DeletionLedgerPath = Path.Combine(
+                Root,
+                "State",
+                "entry-shortcut-deletions.json");
         }
 
         public string Root { get; }
@@ -128,8 +222,16 @@ public sealed class EntryShortcutServiceGuardTests
 
         public string IconPath { get; }
 
-        public EntryShortcutService CreateService()
-            => new(ExecutablePath, IconPath, Root);
+        public string DeletionLedgerPath { get; }
+
+        public EntryShortcutService CreateService(
+            EntryShortcutServiceTestHooks? testHooks = null)
+            => new(
+                ExecutablePath,
+                IconPath,
+                Root,
+                DeletionLedgerPath,
+                testHooks);
 
         public void Dispose()
         {

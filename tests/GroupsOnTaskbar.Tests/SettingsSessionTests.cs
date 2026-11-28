@@ -39,7 +39,10 @@ public sealed class SettingsSessionTests
             LabelDisplayMode.Hidden,
             ShowAttentionBadge: false,
             [featureVersion]);
-        var store = new FakeGroupStore();
+        var store = new FakeGroupStore
+        {
+            LoadedConfiguration = original
+        };
         var session = CreateSession(original, store);
 
         Assert.NotNull(session.AddGroup("Utilities"));
@@ -79,6 +82,87 @@ public sealed class SettingsSessionTests
         Assert.Equal(
             pendingSnapshot.Groups.SelectMany(group => group.Shortcuts).Select(shortcut => shortcut.DisplayName),
             session.Snapshot.Groups.SelectMany(group => group.Shortcuts).Select(shortcut => shortcut.DisplayName));
+    }
+
+    [Fact]
+    public async Task SaveAsync_ExpectedConfigurationRejectsExternalChange()
+    {
+        var original = CreateConfiguration("Original");
+        var stale = CreateConfiguration("External");
+        var store = new FakeGroupStore
+        {
+            LoadKind = ConfigurationLoadKind.Loaded,
+            LoadedConfiguration = stale
+        };
+        var session = CreateSession(original, store);
+        Assert.NotNull(session.AddGroup("Local"));
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => session.SaveAsync(original));
+
+        Assert.Contains(
+            "changed",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(exception.Message, session.ErrorMessage);
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ExpectedConfigurationRejectsMigratedSource()
+    {
+        var original = CreateConfiguration("Original");
+        var store = new FakeGroupStore
+        {
+            LoadKind = ConfigurationLoadKind.MigratedFromV1,
+            LoadedConfiguration = original
+        };
+        var session = CreateSession(original, store);
+        Assert.NotNull(session.AddGroup("Local"));
+
+        await Assert.ThrowsAsync<IOException>(
+            () => session.SaveAsync(original));
+
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ExpectedConfigurationRejectsUnreadableSource()
+    {
+        var original = CreateConfiguration("Original");
+        var store = new FakeGroupStore
+        {
+            LoadKind = ConfigurationLoadKind.Unreadable,
+            LoadedConfiguration = null
+        };
+        var session = CreateSession(original, store);
+        Assert.NotNull(session.AddGroup("Local"));
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => session.SaveAsync(original));
+
+        Assert.Contains(
+            "changed",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ExpectedMissingEmptyConfigurationPersists()
+    {
+        var store = new FakeGroupStore
+        {
+            LoadKind = ConfigurationLoadKind.Missing,
+            LoadedConfiguration = null
+        };
+        var session = CreateSession(LauncherConfiguration.Empty, store);
+        Assert.NotNull(session.AddGroup("Local"));
+
+        var saved = await session.SaveAsync(LauncherConfiguration.Empty);
+
+        Assert.Single(saved.Groups);
+        Assert.Equal(1, store.SaveCallCount);
     }
 
     [Fact]
@@ -189,6 +273,11 @@ public sealed class SettingsSessionTests
         return new SettingsSession(configuration, store ?? new FakeGroupStore(), _ => true);
     }
 
+    private static LauncherConfiguration CreateConfiguration(string name)
+        => new(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), name, 0, [])]);
+
     private static void AssertV2Metadata(
         LauncherConfiguration expected,
         LauncherConfiguration actual)
@@ -207,6 +296,12 @@ public sealed class SettingsSessionTests
 
         public Exception? SaveException { get; init; }
 
+        public ConfigurationLoadKind LoadKind { get; init; } =
+            ConfigurationLoadKind.Loaded;
+
+        public LauncherConfiguration? LoadedConfiguration { get; init; } =
+            LauncherConfiguration.Empty;
+
         public Task<string> BackUpAndResetAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(string.Empty);
 
@@ -217,8 +312,8 @@ public sealed class SettingsSessionTests
             CancellationToken cancellationToken = default)
             => Task.FromResult(
                 new ConfigurationLoadState(
-                    ConfigurationLoadKind.Loaded,
-                    LauncherConfiguration.Empty,
+                    LoadKind,
+                    LoadedConfiguration,
                     "settings-v1.json",
                     []));
 

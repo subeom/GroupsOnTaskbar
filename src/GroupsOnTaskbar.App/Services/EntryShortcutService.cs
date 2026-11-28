@@ -13,7 +13,7 @@ namespace GroupsOnTaskbar.App.Services;
 public sealed class EntryShortcutService : IEntryShortcutSyncService
 {
     internal const string TemporaryLinkExtension = "tmp";
-    internal const string RollbackLinkExtension = "rollback.tmp";
+    internal const string RollbackLinkExtension = "rollback.recovery";
 
     private const int StringBufferCapacity = 32768;
     private const uint SlgpRawPath = 0x4;
@@ -299,30 +299,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
 
         using (syncLease)
         {
-            try
-            {
-                _testHooks?.BeforeSyncStep?.Invoke();
-                var pendingFileNames = _deletionLedger.Load();
-                var changed = StageRemovedEntryFileNames(
-                    pendingFileNames,
-                    previous,
-                    next,
-                    discardCurrentDesiredEntries: false);
-                _deletionLedger.Save(pendingFileNames);
-                return changed
-                    ? EntryShortcutSyncResult.Updated(
-                        _deletionLedger.ResultPath)
-                    : EntryShortcutSyncResult.Unchanged(
-                        _deletionLedger.ResultPath);
-            }
-            catch (Exception exception) when (
-                EntryShortcutDeletionLedger.IsPersistenceException(exception))
-            {
-                return EntryShortcutSyncResult.Failed(
-                    _deletionLedger.ResultPath,
-                    exception,
-                    "Pending entry shortcut deletions could not be safely staged.");
-            }
+            return StageDeletionIntentsUnderLease(previous, next);
         }
     }
 
@@ -373,6 +350,141 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 previous,
                 current,
                 iconProvider);
+        }
+    }
+
+    public async Task<EntryShortcutTransactionResult> SaveAndSyncAsync(
+        LauncherConfiguration previous,
+        LauncherConfiguration next,
+        Func<CancellationToken, Task<LauncherConfiguration>> saveAsync,
+        CancellationToken cancellationToken = default,
+        Func<AppGroup, string>? iconProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(saveAsync);
+
+        EntryShortcutSyncLease syncLease;
+        try
+        {
+            syncLease = await AcquireSyncLeaseAsync(cancellationToken);
+        }
+        catch (Exception exception) when (
+            EntryShortcutDeletionLedger.IsPersistenceException(exception))
+        {
+            return new EntryShortcutTransactionResult(
+                EntryShortcutSyncResult.Failed(
+                    SyncLeasePath,
+                    exception,
+                    "The entry shortcut synchronization lease could not be acquired."),
+                SavedConfiguration: null,
+                SyncResults: []);
+        }
+
+        using (syncLease)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var stageResult = StageDeletionIntentsUnderLease(
+                previous,
+                next);
+            _testHooks?.AfterDeletionIntentsStaged?.Invoke();
+            if (!stageResult.IsSuccess)
+            {
+                return new EntryShortcutTransactionResult(
+                    stageResult,
+                    SavedConfiguration: null,
+                    SyncResults: []);
+            }
+
+            var savedConfiguration =
+                await saveAsync(cancellationToken);
+            EntryShortcutSyncResult[] syncResults;
+            try
+            {
+                syncResults = SyncConfigurationUnderLease(
+                    previous,
+                    savedConfiguration,
+                    iconProvider);
+            }
+            catch (Exception exception)
+            {
+                syncResults =
+                [
+                    EntryShortcutSyncResult.Failed(
+                        _startFolderPath ?? "entry-shortcut-sync",
+                        exception,
+                        "The Start shortcuts could not be synchronized after the settings were saved.")
+                ];
+            }
+
+            return new EntryShortcutTransactionResult(
+                stageResult,
+                savedConfiguration,
+                syncResults);
+        }
+    }
+
+    public async Task<EntryShortcutSyncResult[]> ReconcileAsync(
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken = default,
+        Func<AppGroup, string>? iconProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        EntryShortcutSyncLease syncLease;
+        try
+        {
+            syncLease = await AcquireSyncLeaseAsync(cancellationToken);
+        }
+        catch (Exception exception) when (
+            EntryShortcutDeletionLedger.IsPersistenceException(exception))
+        {
+            return
+            [
+                EntryShortcutSyncResult.Failed(
+                    SyncLeasePath,
+                    exception,
+                    "The entry shortcut synchronization lease could not be acquired.")
+            ];
+        }
+
+        using (syncLease)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return SyncConfigurationUnderLease(
+                configuration,
+                configuration,
+                iconProvider);
+        }
+    }
+
+    private EntryShortcutSyncResult StageDeletionIntentsUnderLease(
+        LauncherConfiguration previous,
+        LauncherConfiguration next)
+    {
+        try
+        {
+            _testHooks?.BeforeSyncStep?.Invoke();
+            var pendingFileNames = _deletionLedger.Load();
+            var changed = StageRemovedEntryFileNames(
+                pendingFileNames,
+                previous,
+                next,
+                discardCurrentDesiredEntries: false);
+            _deletionLedger.Save(pendingFileNames);
+            return changed
+                ? EntryShortcutSyncResult.Updated(
+                    _deletionLedger.ResultPath)
+                : EntryShortcutSyncResult.Unchanged(
+                    _deletionLedger.ResultPath);
+        }
+        catch (Exception exception) when (
+            EntryShortcutDeletionLedger.IsPersistenceException(exception))
+        {
+            return EntryShortcutSyncResult.Failed(
+                _deletionLedger.ResultPath,
+                exception,
+                "Pending entry shortcut deletions could not be safely staged.");
         }
     }
 
@@ -581,12 +693,75 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         try
         {
             Directory.CreateDirectory(outputDirectory);
+            var recoveryPaths = FindMatchingRecoveryCopies(
+                outputDirectory,
+                definition);
             var existed = File.Exists(normalizedOutputPath);
-            if (existed
-                && Inspect(normalizedOutputPath).Matches(expected))
+            EntryShortcutInspection? currentInspection = null;
+            Exception? currentInspectionFailure = null;
+            if (existed)
             {
-                return EntryShortcutSyncResult.Unchanged(
+                try
+                {
+                    currentInspection =
+                        Inspect(normalizedOutputPath);
+                }
+                catch (Exception exception) when (
+                    IsKnownShortcutException(exception))
+                {
+                    currentInspectionFailure = exception;
+                }
+            }
+
+            if (currentInspection?.Matches(expected) == true)
+            {
+                var recoveryCleanupFailure =
+                    DeleteRollbackCopies(recoveryPaths);
+                return recoveryCleanupFailure is null
+                    ? EntryShortcutSyncResult.Unchanged(
+                        normalizedOutputPath)
+                    : EntryShortcutSyncResult.Failed(
+                        normalizedOutputPath,
+                        recoveryCleanupFailure,
+                        "The Start shortcut is valid, but a prior rollback recovery copy could not be removed.");
+            }
+
+            if (recoveryPaths.Count > 0)
+            {
+                var recoveryPath = recoveryPaths[0];
+                var recoveryFailure = RestoreRollbackCopy(
+                    recoveryPath,
                     normalizedOutputPath);
+                if (recoveryFailure is not null)
+                {
+                    return EntryShortcutSyncResult.Failed(
+                        normalizedOutputPath,
+                        recoveryFailure,
+                        "A preserved Start shortcut rollback copy could not be restored.");
+                }
+
+                recoveryPaths.RemoveAt(0);
+                existed = true;
+                currentInspection = Inspect(normalizedOutputPath);
+                currentInspectionFailure = null;
+                if (currentInspection.Value.Matches(expected))
+                {
+                    var recoveryCleanupFailure =
+                        DeleteRollbackCopies(recoveryPaths);
+                    return recoveryCleanupFailure is null
+                        ? EntryShortcutSyncResult.Updated(
+                            normalizedOutputPath)
+                        : EntryShortcutSyncResult.Failed(
+                            normalizedOutputPath,
+                            recoveryCleanupFailure,
+                            "The Start shortcut was restored, but a prior rollback recovery copy could not be removed.");
+                }
+            }
+            else if (currentInspectionFailure is not null)
+            {
+                ExceptionDispatchInfo.Capture(
+                    currentInspectionFailure).Throw();
+                throw currentInspectionFailure;
             }
 
             temporaryPath = Path.Combine(
@@ -731,6 +906,16 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             }
 
             rollbackPath = null;
+            var priorRecoveryCleanupFailure =
+                DeleteRollbackCopies(recoveryPaths);
+            if (priorRecoveryCleanupFailure is not null)
+            {
+                return EntryShortcutSyncResult.Failed(
+                    normalizedOutputPath,
+                    priorRecoveryCleanupFailure,
+                    "The Start shortcut was published, but a prior rollback recovery copy could not be removed.");
+            }
+
             return existed
                 ? EntryShortcutSyncResult.Updated(normalizedOutputPath)
                 : EntryShortcutSyncResult.Created(normalizedOutputPath);
@@ -797,6 +982,30 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         }
     }
 
+    private Exception? RestoreRollbackCopy(
+        string rollbackPath,
+        string outputPath)
+    {
+        try
+        {
+            _testHooks?.BeforeRollbackMove?.Invoke(
+                rollbackPath,
+                outputPath);
+            File.Move(rollbackPath, outputPath, overwrite: true);
+            if (!File.Exists(outputPath) || File.Exists(rollbackPath))
+            {
+                throw new IOException(
+                    "The Start shortcut rollback recovery copy was not fully restored.");
+            }
+
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
     private Exception? DeleteRollbackCopy(string? rollbackPath)
     {
         if (rollbackPath is null)
@@ -820,6 +1029,21 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         {
             return exception;
         }
+    }
+
+    private Exception? DeleteRollbackCopies(
+        IEnumerable<string> rollbackPaths)
+    {
+        foreach (var rollbackPath in rollbackPaths)
+        {
+            var failure = DeleteRollbackCopy(rollbackPath);
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
+
+        return null;
     }
 
     private static EntryShortcutSyncResult CreateRollbackFailureResult(
@@ -1003,10 +1227,66 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 "The executable must have a parent directory.",
                 nameof(executablePath));
 
+    private List<string> FindMatchingRecoveryCopies(
+        string outputDirectory,
+        EntryShortcutDefinition definition)
+    {
+        var matchingPaths = new List<string>();
+        foreach (var recoveryPath in Directory.EnumerateFiles(
+            outputDirectory,
+            $".entry-shortcut-*.{RollbackLinkExtension}",
+            SearchOption.TopDirectoryOnly))
+        {
+            try
+            {
+                var inspection = Inspect(recoveryPath);
+                if (inspection.Exists
+                    && !string.IsNullOrWhiteSpace(inspection.TargetPath)
+                    && !string.IsNullOrWhiteSpace(
+                        inspection.WorkingDirectory)
+                    && !string.IsNullOrWhiteSpace(inspection.IconPath)
+                    && string.Equals(
+                        inspection.Arguments,
+                        definition.Arguments,
+                        StringComparison.Ordinal)
+                    && string.Equals(
+                        inspection.AppUserModelId,
+                        definition.AppUserModelId,
+                        StringComparison.Ordinal))
+                {
+                    matchingPaths.Add(recoveryPath);
+                }
+            }
+            catch (Exception exception) when (
+                IsKnownShortcutException(exception))
+            {
+            }
+        }
+
+        return matchingPaths
+            .OrderByDescending(
+                path => File.GetLastWriteTimeUtc(path))
+            .ThenBy(path => path, StringComparer.Ordinal)
+            .ToList();
+    }
+
     private EntryShortcutSyncLease AcquireSyncLease()
-        => new(
+    {
+        _testHooks?.BeforeSyncLeaseAcquire?.Invoke();
+        return new EntryShortcutSyncLease(
             _syncLeasePath,
             _testHooks?.SyncLeaseTimeout ?? DefaultSyncLeaseTimeout);
+    }
+
+    private Task<EntryShortcutSyncLease> AcquireSyncLeaseAsync(
+        CancellationToken cancellationToken)
+    {
+        _testHooks?.BeforeSyncLeaseAcquire?.Invoke();
+        return EntryShortcutSyncLease.AcquireAsync(
+            _syncLeasePath,
+            _testHooks?.SyncLeaseTimeout ?? DefaultSyncLeaseTimeout,
+            cancellationToken);
+    }
 
     private List<EntryShortcutSyncResult> CleanupAbandonedTransactionFiles()
     {
@@ -1441,6 +1721,82 @@ internal sealed class EntryShortcutSyncLease : IDisposable
     public EntryShortcutSyncLease(
         string? path,
         TimeSpan timeout)
+        : this(Open(path, timeout))
+    {
+    }
+
+    private EntryShortcutSyncLease(FileStream stream)
+    {
+        _stream = stream;
+    }
+
+    public static async Task<EntryShortcutSyncLease> AcquireAsync(
+        string? path,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        Validate(path, timeout);
+        var directory = Path.GetDirectoryName(path!)
+            ?? throw new IOException(
+                "The entry shortcut synchronization lease has no parent directory.");
+        Directory.CreateDirectory(directory);
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new EntryShortcutSyncLease(
+                    OpenStream(path!));
+            }
+            catch (IOException exception)
+            {
+                var remaining = timeout - stopwatch.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    throw CreateTimeoutException(exception);
+                }
+
+                await Task.Delay(
+                    TimeSpan.FromMilliseconds(
+                        Math.Min(25, Math.Max(1, remaining.TotalMilliseconds))),
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static FileStream Open(
+        string? path,
+        TimeSpan timeout)
+    {
+        Validate(path, timeout);
+        var directory = Path.GetDirectoryName(path!)
+            ?? throw new IOException(
+                "The entry shortcut synchronization lease has no parent directory.");
+        Directory.CreateDirectory(directory);
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return OpenStream(path!);
+            }
+            catch (IOException exception)
+            {
+                var remaining = timeout - stopwatch.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    throw CreateTimeoutException(exception);
+                }
+
+                Thread.Sleep(
+                    TimeSpan.FromMilliseconds(
+                        Math.Min(25, Math.Max(1, remaining.TotalMilliseconds))));
+            }
+        }
+    }
+
+    private static void Validate(string? path, TimeSpan timeout)
     {
         if (path is null)
         {
@@ -1454,40 +1810,22 @@ internal sealed class EntryShortcutSyncLease : IDisposable
                 nameof(timeout),
                 "The entry shortcut synchronization timeout must be positive.");
         }
-
-        var directory = Path.GetDirectoryName(path)
-            ?? throw new IOException(
-                "The entry shortcut synchronization lease has no parent directory.");
-        Directory.CreateDirectory(directory);
-        var stopwatch = Stopwatch.StartNew();
-        while (true)
-        {
-            try
-            {
-                _stream = new FileStream(
-                    path,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None,
-                    bufferSize: 1,
-                    FileOptions.None);
-                return;
-            }
-            catch (IOException exception)
-            {
-                if (stopwatch.Elapsed >= timeout)
-                {
-                    throw new IOException(
-                        "The entry shortcut synchronization lease timed out.",
-                        exception);
-                }
-
-                var remainingMilliseconds =
-                    Math.Max(1, (int)(timeout - stopwatch.Elapsed).TotalMilliseconds);
-                Thread.Sleep(Math.Min(25, remainingMilliseconds));
-            }
-        }
     }
+
+    private static FileStream OpenStream(string path)
+        => new(
+            path,
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None,
+            bufferSize: 1,
+            FileOptions.None);
+
+    private static IOException CreateTimeoutException(
+        IOException innerException)
+        => new(
+            "The entry shortcut synchronization lease timed out.",
+            innerException);
 
     public void Dispose()
     {
@@ -1504,6 +1842,10 @@ internal sealed class EntryShortcutServiceTestHooks
     public Action<string>? BeforeRollbackDelete { get; init; }
 
     public Action? BeforeSyncStep { get; init; }
+
+    public Action? AfterDeletionIntentsStaged { get; init; }
+
+    public Action? BeforeSyncLeaseAcquire { get; init; }
 
     public Action<string>? BeforeTransactionArtifactDelete { get; init; }
 

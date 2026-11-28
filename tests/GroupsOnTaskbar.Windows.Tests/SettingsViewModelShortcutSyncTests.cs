@@ -19,7 +19,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         var previous = new LauncherConfiguration(
             LauncherConfiguration.CurrentSchemaVersion,
             [removed, retained]);
-        var store = new RecordingGroupStore();
+        var store = new RecordingGroupStore(previous);
         var session = new SettingsSession(previous, store, _ => true);
         var service = new RecordingShortcutService
         {
@@ -149,6 +149,38 @@ public sealed class SettingsViewModelShortcutSyncTests
     }
 
     [Fact]
+    public async Task SaveAsync_StaleStoreRejectsOneSaveWithoutSynchronizing()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var stale = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "External", 0, [])]);
+        var store = new RecordingGroupStore(stale);
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService();
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Local";
+        viewModel.AddGroup();
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => viewModel.SaveAsync());
+
+        Assert.Contains(
+            "changed",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, store.LoadStateCallCount);
+        Assert.Equal(0, store.SaveCallCount);
+        Assert.Empty(service.SyncCalls);
+        Assert.Single(service.StageCalls);
+        Assert.False(viewModel.HasEntryShortcutSyncErrors);
+        Assert.Contains(
+            "changed",
+            viewModel.ErrorMessage,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task SaveAsync_AdvancesBaselineAfterMixedSyncFailure()
     {
         var retained = new AppGroup(
@@ -205,6 +237,42 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.False(viewModel.HasEntryShortcutSyncErrors);
     }
 
+    [Fact]
+    public async Task SaveAsync_AdvancesBaselineWhenSyncThrowsAfterSave()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous);
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService
+        {
+            SyncFailuresRemaining = 1
+        };
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Added";
+        viewModel.AddGroup();
+        var added = session.Snapshot.Groups.Single();
+
+        var firstSaved = await viewModel.SaveAsync();
+
+        Assert.Contains(
+            firstSaved.Groups,
+            group => group.Id == added.Id);
+        Assert.True(viewModel.HasEntryShortcutSyncErrors);
+
+        viewModel.SelectedGroup = viewModel.Groups.Single();
+        viewModel.DeleteSelectedGroup();
+        var secondSaved = await viewModel.SaveAsync();
+
+        Assert.Empty(secondSaved.Groups);
+        Assert.Contains(
+            service.StageCalls[1].Previous.Groups,
+            group => group.Id == added.Id);
+        Assert.Contains(
+            service.SyncCalls[1].Previous.Groups,
+            group => group.Id == added.Id);
+        Assert.False(viewModel.HasEntryShortcutSyncErrors);
+    }
+
     private sealed class RecordingShortcutService
         : IEntryShortcutSyncService
     {
@@ -213,6 +281,8 @@ public sealed class SettingsViewModelShortcutSyncTests
         public Func<bool>? PersistWasRequiredBeforeStage { get; init; }
 
         public Func<bool>? PersistWasRequiredBeforeSync { get; init; }
+
+        public int SyncFailuresRemaining { get; set; }
 
         public EntryShortcutSyncResult StageResult { get; init; } =
             EntryShortcutSyncResult.Unchanged(
@@ -259,6 +329,12 @@ public sealed class SettingsViewModelShortcutSyncTests
             SyncCalls.Add(new(previous, current));
             SyncObservedPersistedConfiguration =
                 PersistWasRequiredBeforeSync?.Invoke() ?? true;
+            if (SyncFailuresRemaining > 0)
+            {
+                SyncFailuresRemaining--;
+                throw new IOException("simulated unexpected sync failure");
+            }
+
             return
             [
                 _syncResults.Count > 0
@@ -281,6 +357,8 @@ public sealed class SettingsViewModelShortcutSyncTests
 
         public int SaveCallCount { get; private set; }
 
+        public int LoadStateCallCount { get; private set; }
+
         public int SaveFailuresRemaining { get; init; }
 
         public LauncherConfiguration PersistedConfiguration { get; private set; }
@@ -295,12 +373,15 @@ public sealed class SettingsViewModelShortcutSyncTests
 
         public Task<ConfigurationLoadState> LoadStateAsync(
             CancellationToken cancellationToken = default)
-            => Task.FromResult(
+        {
+            LoadStateCallCount++;
+            return Task.FromResult(
                 new ConfigurationLoadState(
                     ConfigurationLoadKind.Loaded,
-                    LauncherConfiguration.Empty,
+                    PersistedConfiguration,
                     "settings-v1.json",
                     []));
+        }
 
         public Task SaveAsync(
             LauncherConfiguration configuration,

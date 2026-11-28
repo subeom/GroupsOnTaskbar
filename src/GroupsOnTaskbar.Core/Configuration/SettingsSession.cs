@@ -78,14 +78,55 @@ public sealed class SettingsSession
         ClearError();
     }
 
-    public async Task<LauncherConfiguration> SaveAsync(CancellationToken cancellationToken = default)
+    public Task<LauncherConfiguration> SaveAsync(
+        CancellationToken cancellationToken = default)
+        => SaveAsync(_originalConfiguration, cancellationToken);
+
+    public async Task<LauncherConfiguration> SaveAsync(
+        LauncherConfiguration expectedConfiguration,
+        CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(expectedConfiguration);
         ClearError();
         var snapshot = _editor.Snapshot;
 
         try
         {
-            await _groupStore.SaveAsync(snapshot, cancellationToken);
+            ConfigurationLoadState? loadState;
+            try
+            {
+                loadState = await _groupStore
+                    .LoadStateAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new IOException(
+                    "The saved settings could not be verified. Reopen Settings and try again.",
+                    exception);
+            }
+
+            var currentConfiguration = loadState?.Kind switch
+            {
+                ConfigurationLoadKind.Missing => LauncherConfiguration.Empty,
+                ConfigurationLoadKind.Loaded => loadState.Configuration,
+                _ => null
+            };
+            if (loadState is null
+                || currentConfiguration is null
+                || !currentConfiguration.Equals(expectedConfiguration))
+            {
+                throw new IOException(
+                    "The saved settings changed before this edit could be saved. Reopen Settings and try again.");
+            }
+
+            await _groupStore
+                .SaveAsync(snapshot, cancellationToken)
+                .ConfigureAwait(false);
             return snapshot;
         }
         catch (Exception exception)

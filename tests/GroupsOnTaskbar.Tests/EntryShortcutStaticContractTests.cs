@@ -130,6 +130,10 @@ public sealed class EntryShortcutStaticContractTests
             "GroupsOnTaskbar.App",
             "Windows",
             "SettingsWindowController.cs"));
+        var appSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
         var pathsSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
@@ -150,7 +154,15 @@ public sealed class EntryShortcutStaticContractTests
             StringComparison.Ordinal);
         Assert.Matches(
             @"new EntryShortcutService\(\s*iconPath:",
-            settingsSource);
+            appSource);
+        Assert.DoesNotContain(
+            "new EntryShortcutService",
+            settingsSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_entryShortcutSyncService,",
+            settingsSource,
+            StringComparison.Ordinal);
         Assert.DoesNotContain(
             "Environment.ProcessPath",
             settingsSource,
@@ -254,28 +266,29 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Entry_shortcut_settings_stage_deletions_before_persisting()
+    public void Entry_shortcut_settings_use_save_transaction_before_advancing_baseline()
     {
         var settingsSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
             "ViewModels",
             "SettingsViewModel.cs"));
-        var stage = settingsSource.IndexOf(
-            "StageDeletionIntents(",
+        var transaction = settingsSource.IndexOf(
+            ".SaveAndSyncAsync(",
             StringComparison.Ordinal);
         var save = settingsSource.IndexOf(
-            "await _session.SaveAsync(",
+            "token => _session.SaveAsync(",
+            transaction,
             StringComparison.Ordinal);
-        var sync = settingsSource.IndexOf(
-            "SyncConfiguration(",
+        var saved = settingsSource.IndexOf(
+            "transaction.SavedConfiguration",
             StringComparison.Ordinal);
         var advance = settingsSource.IndexOf(
             "_entryShortcutSyncBaseline = savedConfiguration;",
             StringComparison.Ordinal);
 
-        Assert.True(stage >= 0 && stage < save && save < sync);
-        Assert.True(save < sync && sync < advance);
+        Assert.True(transaction >= 0 && transaction < save);
+        Assert.True(save < saved && saved < advance);
         Assert.Contains(
             "throw new IOException(message);",
             settingsSource,
@@ -367,6 +380,101 @@ public sealed class EntryShortcutStaticContractTests
             StringComparison.Ordinal);
         Assert.DoesNotContain(
             "\"rollback.lnk\"",
+            serviceSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Entry_shortcut_save_transaction_and_startup_reconcile_share_App_service()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutService.cs"));
+        var interfaceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutSyncResult.cs"));
+        var settingsSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ViewModels",
+            "SettingsViewModel.cs"));
+        var appSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
+
+        Assert.Contains(
+            "SaveAndSyncAsync(",
+            interfaceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "StageResult",
+            interfaceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "SaveAndSyncAsync(",
+            settingsSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "StageDeletionIntentsUnderLease(",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "await saveAsync(cancellationToken);",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "SyncConfigurationUnderLease(",
+            serviceSource,
+            StringComparison.Ordinal);
+        var reconcile = appSource.IndexOf(
+            ".ReconcileAsync(configuration)",
+            StringComparison.Ordinal);
+        var presentation = appSource.IndexOf(
+            "_currentConfiguration = configuration;",
+            StringComparison.Ordinal);
+        Assert.True(reconcile >= 0 && reconcile < presentation);
+        Assert.Contains(
+            "Entry shortcut startup reconciliation requires repair.",
+            appSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Entry_shortcut_recovery_artifacts_are_not_temporary_links()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutService.cs"));
+
+        Assert.Contains(
+            "RollbackLinkExtension = \"rollback.recovery\"",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\".entry-shortcut-*.tmp\"",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "$\".entry-shortcut-*.{RollbackLinkExtension}\"",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "RestoreRollbackCopy(",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "rollback.tmp",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "rollback.lnk",
             serviceSource,
             StringComparison.Ordinal);
     }

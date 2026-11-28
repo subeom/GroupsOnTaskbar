@@ -245,6 +245,20 @@ public sealed class EntryShortcutServiceTests
         Assert.Equal(GroupAumid.For(original.Id), rollbackInspection.AppUserModelId);
         Assert.Equal(original.Name, rollbackInspection.Description);
         Assert.Equal(originalBytes, File.ReadAllBytes(rollbackPath));
+
+        var desiredReplacement = original with
+        {
+            Name = replacement.Name
+        };
+        var recovery = CreateService(files);
+        var results = recovery.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            Configuration(desiredReplacement));
+        var repairedInspection = recovery.Inspect(outputPath);
+
+        Assert.All(results, item => Assert.True(item.IsSuccess));
+        Assert.Equal(replacement.Name, repairedInspection.Description);
+        Assert.False(File.Exists(rollbackPath));
     }
 
     [Fact]
@@ -288,6 +302,13 @@ public sealed class EntryShortcutServiceTests
         Assert.Equal(
             replacement.Name,
             service.Inspect(outputPath).Description);
+
+        var reconciled = service.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            Configuration(original with { Name = replacement.Name }));
+
+        Assert.All(reconciled, result => Assert.True(result.IsSuccess));
+        Assert.False(File.Exists(rollbackPath));
     }
 
     [Fact]
@@ -622,6 +643,104 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public async Task SaveAndSyncAsync_HoldsLeaseAcrossStageSaveAndSync()
+    {
+        using var files = new TestFiles();
+        using var staged = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var secondLeaseAttempted = new ManualResetEventSlim();
+        var firstSaveEntered = 0;
+        var secondSaveEntered = 0;
+        var firstService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                SyncLeaseTimeout = TimeSpan.FromSeconds(5),
+                AfterDeletionIntentsStaged = () =>
+                {
+                    staged.Set();
+                    release.Wait();
+                }
+            });
+        var secondService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeSyncLeaseAcquire = secondLeaseAttempted.Set,
+                SyncLeaseTimeout = TimeSpan.FromSeconds(5)
+            });
+        var firstTransaction = Task.Run(
+            () => firstService.SaveAndSyncAsync(
+                LauncherConfiguration.Empty,
+                LauncherConfiguration.Empty,
+                _ =>
+                {
+                    Interlocked.Increment(ref firstSaveEntered);
+                    return Task.FromResult(
+                        LauncherConfiguration.Empty);
+                }));
+
+        Assert.True(staged.Wait(TimeSpan.FromSeconds(5)));
+        var secondTransaction = Task.Run(
+            () => secondService.SaveAndSyncAsync(
+                LauncherConfiguration.Empty,
+                LauncherConfiguration.Empty,
+                _ =>
+                {
+                    Interlocked.Increment(ref secondSaveEntered);
+                    return Task.FromResult(
+                        LauncherConfiguration.Empty);
+                }));
+        Assert.True(
+            secondLeaseAttempted.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, Volatile.Read(ref firstSaveEntered));
+        Assert.Equal(0, Volatile.Read(ref secondSaveEntered));
+
+        release.Set();
+        var first = await firstTransaction;
+        var second = await secondTransaction;
+
+        Assert.NotNull(first.SavedConfiguration);
+        Assert.NotNull(second.SavedConfiguration);
+        Assert.True(first.StageResult.IsSuccess);
+        Assert.True(second.StageResult.IsSuccess);
+        Assert.Equal(1, Volatile.Read(ref firstSaveEntered));
+        Assert.Equal(1, Volatile.Read(ref secondSaveEntered));
+    }
+
+    [Fact]
+    public async Task ReconcileAsync_ReplaysPendingDeletionOnRestart()
+    {
+        using var files = new TestFiles();
+        var removed = CreateGroup(GroupId, "Removed");
+        var previous = Configuration(removed);
+        var initialService = CreateService(files);
+        Assert.All(
+            initialService.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                previous),
+            result => Assert.True(result.IsSuccess));
+        var shortcutPath = Path.Combine(
+            files.Root,
+            removed.EntryFileName);
+        Assert.True(
+            initialService.StageDeletionIntents(
+                previous,
+                LauncherConfiguration.Empty).IsSuccess);
+        var restartedService = CreateService(files);
+
+        var results = await restartedService.ReconcileAsync(
+            LauncherConfiguration.Empty);
+
+        Assert.True(
+            Assert.Single(
+                results,
+                result => result.Path == shortcutPath).IsSuccess);
+        Assert.False(File.Exists(shortcutPath));
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
     public void MissingStartEnvironmentReturnsTypedFailureAtSynchronization()
     {
         using var files = new TestFiles();
@@ -752,7 +871,7 @@ public sealed class EntryShortcutServiceTests
             $".entry-shortcut-{Guid.NewGuid():N}.tmp");
         var rollbackPath = Path.Combine(
             files.Root,
-            $".entry-shortcut-{Guid.NewGuid():N}.rollback.tmp");
+            $".entry-shortcut-{Guid.NewGuid():N}.rollback.recovery");
         File.WriteAllText(temporaryPath, "abandoned temporary");
         File.WriteAllText(rollbackPath, "abandoned rollback");
         var service = CreateService(files);
@@ -763,7 +882,7 @@ public sealed class EntryShortcutServiceTests
 
         Assert.All(results, result => Assert.True(result.IsSuccess));
         Assert.False(File.Exists(temporaryPath));
-        Assert.False(File.Exists(rollbackPath));
+        Assert.True(File.Exists(rollbackPath));
         Assert.Empty(Directory.GetFiles(
             files.Root,
             ".entry-shortcut-*.lnk"));
@@ -788,23 +907,21 @@ public sealed class EntryShortcutServiceTests
         var temporaryPath = Path.Combine(
             files.Root,
             $".entry-shortcut-{Guid.NewGuid():N}.tmp");
-        var rollbackPath = Path.Combine(
+        var blockedTemporaryPath = Path.Combine(
             files.Root,
-            $".entry-shortcut-{Guid.NewGuid():N}.rollback.tmp");
+            $".entry-shortcut-{Guid.NewGuid():N}.tmp");
         File.WriteAllText(temporaryPath, "abandoned temporary");
-        File.WriteAllText(rollbackPath, "blocked rollback");
+        File.WriteAllText(blockedTemporaryPath, "blocked temporary");
         var cleanupFailingService = CreateService(
             files,
             new EntryShortcutServiceTestHooks
             {
                 BeforeTransactionArtifactDelete = path =>
                 {
-                    if (path.EndsWith(
-                        ".rollback.tmp",
-                        StringComparison.OrdinalIgnoreCase))
+                    if (path == blockedTemporaryPath)
                     {
                         throw new IOException(
-                            "simulated abandoned rollback cleanup failure");
+                            "simulated abandoned temporary cleanup failure");
                     }
                 }
             });
@@ -815,11 +932,11 @@ public sealed class EntryShortcutServiceTests
 
         var cleanupFailure = Assert.Single(
             results,
-            result => result.Path == rollbackPath
+            result => result.Path == blockedTemporaryPath
                 && !result.IsSuccess);
         Assert.Equal(EntryShortcutSyncStatus.Failed, cleanupFailure.Status);
         Assert.False(File.Exists(temporaryPath));
-        Assert.True(File.Exists(rollbackPath));
+        Assert.True(File.Exists(blockedTemporaryPath));
         Assert.False(File.Exists(
             Path.Combine(files.Root, removed.EntryFileName)));
         Assert.Empty(ReadLedgerEntryFileNames(files));

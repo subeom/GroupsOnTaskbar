@@ -89,8 +89,8 @@ under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Taskbar Groups`. Each
 group keeps its registered `.lnk` filename when renamed so its stable group GUID
 continues to identify the entry. The default installed runtime executable is
 `%LOCALAPPDATA%\Programs\Taskbar Groups\GroupsOnTaskbar.App.exe`.
-Pending deletions are retried on a later synchronization without reconstructing
-the removed entry name.
+Pending deletions are retried at app startup and on later synchronization
+without reconstructing the removed entry name.
 
 Taskbar pinning remains a manual user action. The app creates and repairs Start
 shortcuts but does not pin them to the taskbar or alter pinned-taskbar state.

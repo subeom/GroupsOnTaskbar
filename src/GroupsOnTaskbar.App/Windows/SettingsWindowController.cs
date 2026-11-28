@@ -10,6 +10,7 @@ public sealed class SettingsWindowController
 {
     private readonly LauncherWindowController _launcherWindowController;
     private readonly IGroupStore _groupStore;
+    private readonly IEntryShortcutSyncService _entryShortcutSyncService;
     private readonly Func<LauncherConfiguration> _getCurrentConfiguration;
     private readonly Func<LauncherConfiguration, Task> _applySavedConfigurationAsync;
     private SettingsWindow? _settingsWindow;
@@ -17,11 +18,13 @@ public sealed class SettingsWindowController
     public SettingsWindowController(
         LauncherWindowController launcherWindowController,
         IGroupStore groupStore,
+        IEntryShortcutSyncService entryShortcutSyncService,
         Func<LauncherConfiguration> getCurrentConfiguration,
         Func<LauncherConfiguration, Task> applySavedConfigurationAsync)
     {
         _launcherWindowController = launcherWindowController ?? throw new ArgumentNullException(nameof(launcherWindowController));
         _groupStore = groupStore ?? throw new ArgumentNullException(nameof(groupStore));
+        _entryShortcutSyncService = entryShortcutSyncService ?? throw new ArgumentNullException(nameof(entryShortcutSyncService));
         _getCurrentConfiguration = getCurrentConfiguration ?? throw new ArgumentNullException(nameof(getCurrentConfiguration));
         _applySavedConfigurationAsync = applySavedConfigurationAsync ?? throw new ArgumentNullException(nameof(applySavedConfigurationAsync));
     }
@@ -42,15 +45,10 @@ public sealed class SettingsWindowController
 
             var currentConfiguration = _getCurrentConfiguration();
             var session = new SettingsSession(currentConfiguration, _groupStore);
-            var entryShortcutService = new EntryShortcutService(
-                iconPath: Path.Combine(
-                    AppContext.BaseDirectory,
-                    "Assets",
-                    "AppIcon.ico"));
             var window = new SettingsWindow(
                 new SettingsViewModel(
                     session,
-                    entryShortcutService,
+                    _entryShortcutSyncService,
                     currentConfiguration));
             window.SaveCompleted += OnSaveCompleted;
             window.CancelRequested += OnCancelRequested;

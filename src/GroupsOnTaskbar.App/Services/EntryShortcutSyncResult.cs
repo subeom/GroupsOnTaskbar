@@ -107,4 +107,71 @@ public interface IEntryShortcutSyncService
         LauncherConfiguration previous,
         LauncherConfiguration current,
         Func<AppGroup, string>? iconProvider = null);
+
+    async Task<EntryShortcutTransactionResult> SaveAndSyncAsync(
+        LauncherConfiguration previous,
+        LauncherConfiguration next,
+        Func<CancellationToken, Task<LauncherConfiguration>> saveAsync,
+        CancellationToken cancellationToken = default,
+        Func<AppGroup, string>? iconProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(saveAsync);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var stageResult = StageDeletionIntents(previous, next);
+        if (!stageResult.IsSuccess)
+        {
+            return new EntryShortcutTransactionResult(
+                stageResult,
+                SavedConfiguration: null,
+                SyncResults: []);
+        }
+
+        var savedConfiguration =
+            await saveAsync(cancellationToken).ConfigureAwait(false);
+        EntryShortcutSyncResult[] syncResults;
+        try
+        {
+            syncResults = SyncConfiguration(
+                previous,
+                savedConfiguration,
+                iconProvider);
+        }
+        catch (Exception exception)
+        {
+            syncResults =
+            [
+                EntryShortcutSyncResult.Failed(
+                    "entry-shortcut-sync",
+                    exception,
+                    "The Start shortcuts could not be synchronized after the settings were saved.")
+            ];
+        }
+
+        return new EntryShortcutTransactionResult(
+            stageResult,
+            savedConfiguration,
+            syncResults);
+    }
+
+    Task<EntryShortcutSyncResult[]> ReconcileAsync(
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken = default,
+        Func<AppGroup, string>? iconProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(
+            SyncConfiguration(
+                configuration,
+                configuration,
+                iconProvider));
+    }
 }
+
+public sealed record EntryShortcutTransactionResult(
+    EntryShortcutSyncResult StageResult,
+    LauncherConfiguration? SavedConfiguration,
+    EntryShortcutSyncResult[] SyncResults);

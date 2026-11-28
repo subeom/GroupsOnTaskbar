@@ -277,34 +277,59 @@ public sealed class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
         OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
 
-        if (_entryShortcutSyncService is not null)
+        LauncherConfiguration savedConfiguration;
+        if (_entryShortcutSyncService is null)
         {
-            var stagingResult =
-                _entryShortcutSyncService.StageDeletionIntents(
+            try
+            {
+                savedConfiguration = await _session.SaveAsync(
                     previousConfiguration,
-                    nextConfiguration);
-            LastEntryShortcutSyncResults = [stagingResult];
+                    cancellationToken);
+            }
+            catch
+            {
+                SyncSessionError();
+                throw;
+            }
+        }
+        else
+        {
+            EntryShortcutTransactionResult transaction;
+            try
+            {
+                transaction = await _entryShortcutSyncService
+                    .SaveAndSyncAsync(
+                        previousConfiguration,
+                        nextConfiguration,
+                        token => _session.SaveAsync(
+                            previousConfiguration,
+                            token),
+                        cancellationToken);
+            }
+            catch
+            {
+                SyncSessionError();
+                throw;
+            }
+
+            LastEntryShortcutSyncResults =
+                transaction.StageResult.IsSuccess
+                    ? transaction.SyncResults
+                    : [transaction.StageResult];
             OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
             OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
 
-            if (!stagingResult.IsSuccess)
+            if (!transaction.StageResult.IsSuccess)
             {
-                var message = stagingResult.SafeMessage
+                var message = transaction.StageResult.SafeMessage
                     ?? "Pending Start shortcut deletions could not be recorded.";
                 ErrorMessage = $"Entry repair required. {message}";
                 throw new IOException(message);
             }
-        }
 
-        LauncherConfiguration savedConfiguration;
-        try
-        {
-            savedConfiguration = await _session.SaveAsync(cancellationToken);
-        }
-        catch
-        {
-            SyncSessionError();
-            throw;
+            savedConfiguration = transaction.SavedConfiguration
+                ?? throw new InvalidOperationException(
+                    "The entry shortcut transaction did not return a saved configuration.");
         }
 
         SyncSessionError();
@@ -312,13 +337,6 @@ public sealed class SettingsViewModel : ObservableObject
         {
             if (_entryShortcutSyncService is not null)
             {
-                LastEntryShortcutSyncResults =
-                    _entryShortcutSyncService.SyncConfiguration(
-                        previousConfiguration,
-                        savedConfiguration);
-                OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
-                OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
-
                 var failureMessages = LastEntryShortcutSyncResults
                     .Where(result => !result.IsSuccess)
                     .Select(result => result.SafeMessage

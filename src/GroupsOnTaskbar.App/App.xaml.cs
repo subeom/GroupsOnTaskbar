@@ -22,6 +22,7 @@ public partial class App : Application
     private LauncherViewModel? _launcherViewModel;
     private IGroupStore? _groupStore;
     private StartupConfigurationLoader? _startupConfigurationLoader;
+    private IEntryShortcutSyncService? _entryShortcutSyncService;
     private IAppLogger? _logger;
     private readonly SemaphoreSlim _configurationLoadGate = new(1, 1);
     private bool _isActivationHandlerRegistered;
@@ -54,6 +55,7 @@ public partial class App : Application
             && _launcherViewModel is not null
             && _groupStore is not null
             && _startupConfigurationLoader is not null
+            && _entryShortcutSyncService is not null
             && _logger is not null)
         {
             return Task.CompletedTask;
@@ -63,6 +65,11 @@ public partial class App : Application
         _logger = new LocalFileLogger(dataRoot);
         _groupStore = new JsonGroupStore(dataRoot);
         _startupConfigurationLoader = new StartupConfigurationLoader(_groupStore);
+        _entryShortcutSyncService = new EntryShortcutService(
+            iconPath: Path.Combine(
+                AppContext.BaseDirectory,
+                "Assets",
+                "AppIcon.ico"));
 
         var iconService = new ShortcutIconService(dataRoot, _logger);
         _launcherViewModel = new LauncherViewModel(iconService);
@@ -79,6 +86,7 @@ public partial class App : Application
         _settingsWindowController = new SettingsWindowController(
             _launcherWindowController,
             _groupStore,
+            _entryShortcutSyncService,
             () => _currentConfiguration,
             async configuration => _ = await LoadLauncherConfigurationAsync(configuration));
         _mainWindow.AppWindow.Hide();
@@ -252,6 +260,33 @@ public partial class App : Application
             }
 
             configuration ??= LauncherConfiguration.Empty;
+            try
+            {
+                var shortcutResults =
+                    await _entryShortcutSyncService!
+                        .ReconcileAsync(configuration);
+                var repairMessages = shortcutResults
+                    .Where(result => !result.IsSuccess)
+                    .Select(result => result.SafeMessage
+                        ?? "A Start shortcut could not be synchronized.")
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                if (repairMessages.Length > 0 && _logger is not null)
+                {
+                    await _logger.WriteAsync(
+                        nameof(App),
+                        $"Entry shortcut startup reconciliation requires repair. {string.Join(" ", repairMessages)}");
+                }
+            }
+            catch (Exception exception)
+            {
+                if (_logger is not null)
+                {
+                    await _logger
+                        .WriteAsync(nameof(App), exception);
+                }
+            }
+
             _currentConfiguration = configuration;
             var previousSelectedGroupId = _launcherViewModel.SelectedGroup?.Id;
             var presentation = await Task.Run(
