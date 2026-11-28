@@ -326,6 +326,79 @@ public sealed class ProjectStaticContractTests
                 .Value.Trim());
     }
 
+    [Fact]
+    public void Unpackaged_documentation_and_launch_profile_are_consistent()
+    {
+        var readme = File.ReadAllText(
+            RepositoryPathLocator.Get("README.md"));
+        var acceptance = File.ReadAllText(
+            RepositoryPathLocator.Get("docs", "manual-acceptance.md"));
+        using var launchProfile = JsonDocument.Parse(
+            File.ReadAllText(
+                RepositoryPathLocator.Get(
+                    "src",
+                    "GroupsOnTaskbar.App",
+                    "Properties",
+                    "launchSettings.json")));
+        var combinedDocumentation = readme + Environment.NewLine + acceptance;
+        var requiredCommands = new[]
+        {
+            "dotnet publish src/GroupsOnTaskbar.App/GroupsOnTaskbar.App.csproj",
+            "artifacts\\publish\\win-x64\\GroupsOnTaskbar.App.exe",
+            @"%LOCALAPPDATA%\GroupsOnTaskbar\settings-v1.json",
+            @"%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.log"
+        };
+
+        Assert.All(
+            requiredCommands,
+            value => Assert.Contains(
+                value,
+                combinedDocumentation,
+                StringComparison.Ordinal));
+
+        var removedTerms = new[]
+        {
+            "MsixPackage",
+            "New-DevelopmentPackage.ps1",
+            "Add-AppxPackage",
+            "TrustedPeople",
+            "Developer Mode",
+            "certificate"
+        };
+        Assert.All(
+            removedTerms,
+            value => Assert.DoesNotContain(
+                value,
+                combinedDocumentation,
+                StringComparison.OrdinalIgnoreCase));
+
+        Assert.Equal(
+            ["GroupsOnTaskbar.App (Unpackaged)"],
+            launchProfile
+                .RootElement
+                .GetProperty("profiles")
+                .EnumerateObject()
+                .Select(property => property.Name)
+                .ToArray());
+        Assert.Equal(
+            "Project",
+            launchProfile
+                .RootElement
+                .GetProperty("profiles")
+                .GetProperty("GroupsOnTaskbar.App (Unpackaged)")
+                .GetProperty("commandName")
+                .GetString());
+        Assert.DoesNotContain(
+            File.ReadAllText(
+                RepositoryPathLocator.Get(
+                    "src",
+                    "GroupsOnTaskbar.App",
+                    "Properties",
+                    "launchSettings.json")),
+            "MsixPackage",
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     private static XDocument LoadAppProject() =>
         XDocument.Load(RepositoryPathLocator.Get(
             "src",

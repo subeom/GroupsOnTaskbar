@@ -64,14 +64,15 @@ by the issues above.
 
 ## Verifying a build
 
-Automated checks run anywhere:
+The portable Core test suite can run on Windows or macOS:
 
 ```powershell
-dotnet build .\GroupsOnTaskbar.sln -c Release
-dotnet test .\GroupsOnTaskbar.sln -c Release --no-build
+dotnet test tests/GroupsOnTaskbar.Tests/GroupsOnTaskbar.Tests.csproj -c Release
 ```
 
-Interactive checks for a published Windows build are listed in
+The WinUI build and publish steps require Windows because the Windows XAML
+compiler is part of the build. Interactive checks for a published Windows build
+are listed in
 [docs/manual-acceptance.md](docs/manual-acceptance.md).
 
 ## Configuration and logs
