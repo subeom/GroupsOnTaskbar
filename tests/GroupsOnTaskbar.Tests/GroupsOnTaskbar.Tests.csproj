@@ -25,6 +25,8 @@
              Link="GroupIconService.cs" />
     <Compile Include="..\..\src\GroupsOnTaskbar.App\Services\IconImageWriter.cs"
              Link="IconImageWriter.cs" />
+    <Compile Include="..\..\src\GroupsOnTaskbar.App\Services\StaTask.cs"
+             Link="StaTask.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\GroupsOnTaskbar.Core\GroupsOnTaskbar.Core.csproj" />

@@ -249,12 +249,52 @@ public sealed class ShortcutIconStaticContractTests
             workerSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "thread.SetApartmentState(ApartmentState.STA);",
+            "_thread.SetApartmentState(ApartmentState.STA);",
             workerSource,
             StringComparison.Ordinal);
         Assert.Contains(
             "TaskCompletionSource<T>",
             workerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "internal const int BoundedCapacity = 64",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "internal const int WorkerCount = 1",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Matches(
+            @"new\s+BlockingCollection<IStaWorkItem>\s*\(\s*new ConcurrentQueue<IStaWorkItem>\(\),\s*BoundedCapacity\)",
+            workerSource.Replace("\r\n", "\n"));
+        Assert.Contains(
+            "_queue.TryAdd(workItem, 0)",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"The Windows icon extraction queue is full.\"",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "WindowsStaWorker.Instance.RunAsync",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            workerSource.Split(
+                "new Thread(",
+                StringSplitOptions.None).Length - 1);
+        var runAsync = workerSource.IndexOf(
+            "public static Task<T> RunAsync<T>",
+            StringComparison.Ordinal);
+        var workItem = workerSource.IndexOf(
+            "private interface IStaWorkItem",
+            runAsync,
+            StringComparison.Ordinal);
+        Assert.True(runAsync >= 0 && workItem > runAsync);
+        Assert.DoesNotContain(
+            "new Thread(",
+            workerSource[runAsync..workItem],
             StringComparison.Ordinal);
         Assert.Matches(
             @"await\s+ExecuteShellWorkAsync\(\s*\(\)\s*=>\s*_iconExtractor\.ResolveLinkTargetPath",

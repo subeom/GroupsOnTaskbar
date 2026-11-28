@@ -706,7 +706,11 @@ public sealed class EntryShortcutStaticContractTests
             appSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "AppRuntimeContext.Options.Mode != ApplicationMode.Group",
+            "AppRuntimeContext.Options.Mode != ApplicationMode.EntryHost",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "ApplicationMode.Group",
             appSource,
             StringComparison.Ordinal);
         var managerRoute = appSource.IndexOf(

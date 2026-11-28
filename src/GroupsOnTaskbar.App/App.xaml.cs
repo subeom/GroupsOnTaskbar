@@ -219,7 +219,7 @@ public partial class App : Application
             return;
         }
 
-        if (AppRuntimeContext.Options.Mode != ApplicationMode.Group)
+        if (AppRuntimeContext.Options.Mode != ApplicationMode.EntryHost)
         {
             return;
         }
