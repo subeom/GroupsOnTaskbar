@@ -169,9 +169,33 @@ public interface IEntryShortcutSyncService
                 configuration,
                 iconProvider));
     }
+
+    async Task<EntryShortcutReconcileResult> ReconcileLatestAsync(
+        Func<CancellationToken, Task<LauncherConfiguration>> loadAsync,
+        CancellationToken cancellationToken = default,
+        Func<AppGroup, string>? iconProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(loadAsync);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var configuration =
+            await loadAsync(cancellationToken).ConfigureAwait(false);
+        var syncResults =
+            await ReconcileAsync(
+                configuration,
+                cancellationToken,
+                iconProvider).ConfigureAwait(false);
+        return new EntryShortcutReconcileResult(
+            configuration,
+            syncResults);
+    }
 }
 
 public sealed record EntryShortcutTransactionResult(
     EntryShortcutSyncResult StageResult,
     LauncherConfiguration? SavedConfiguration,
+    EntryShortcutSyncResult[] SyncResults);
+
+public sealed record EntryShortcutReconcileResult(
+    LauncherConfiguration? Configuration,
     EntryShortcutSyncResult[] SyncResults);

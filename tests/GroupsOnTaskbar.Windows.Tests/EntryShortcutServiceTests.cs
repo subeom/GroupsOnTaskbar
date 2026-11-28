@@ -741,6 +741,65 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public async Task ReconcileLatestAsync_HoldsLeaseWhileLoadingFreshConfiguration()
+    {
+        using var files = new TestFiles();
+        using var loadEntered = new ManualResetEventSlim();
+        using var releaseLoad = new ManualResetEventSlim();
+        using var saveLeaseAttempted = new ManualResetEventSlim();
+        var fresh = Configuration(CreateGroup(
+            Guid.Parse("11111111-1111-1111-1111-111111111111"),
+            "Fresh"));
+        var reconciler = CreateService(files);
+        var saver = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeSyncLeaseAcquire = saveLeaseAttempted.Set,
+                SyncLeaseTimeout = TimeSpan.FromSeconds(5)
+            });
+        var saves = 0;
+        var reconcile = Task.Run(
+            () => reconciler.ReconcileLatestAsync(
+                _ =>
+                {
+                    loadEntered.Set();
+                    releaseLoad.Wait();
+                    return Task.FromResult(fresh);
+                }));
+
+        Assert.True(loadEntered.Wait(TimeSpan.FromSeconds(5)));
+        var save = saver.SaveAndSyncAsync(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty,
+            _ =>
+            {
+                Interlocked.Increment(ref saves);
+                return Task.FromResult(
+                    LauncherConfiguration.Empty);
+            });
+        Assert.True(
+            saveLeaseAttempted.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, Volatile.Read(ref saves));
+
+        releaseLoad.Set();
+        var reconcileResult = await reconcile;
+        var saveResult = await save;
+
+        Assert.Equal(fresh, reconcileResult.Configuration);
+        Assert.All(
+            reconcileResult.SyncResults,
+            result => Assert.True(result.IsSuccess));
+        Assert.Contains(
+            reconcileResult.SyncResults,
+            result => result.Path.EndsWith(
+                fresh.Groups[0].EntryFileName,
+                StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(1, Volatile.Read(ref saves));
+        Assert.True(saveResult.StageResult.IsSuccess);
+    }
+
+    [Fact]
     public void MissingStartEnvironmentReturnsTypedFailureAtSynchronization()
     {
         using var files = new TestFiles();

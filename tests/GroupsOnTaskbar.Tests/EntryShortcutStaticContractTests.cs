@@ -431,13 +431,43 @@ public sealed class EntryShortcutStaticContractTests
             "SyncConfigurationUnderLease(",
             serviceSource,
             StringComparison.Ordinal);
-        var reconcile = appSource.IndexOf(
+        Assert.Contains(
+            "ReconcileLatestAsync(",
+            interfaceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "configurationWasSupplied = configuration is not null;",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "if (!configurationWasSupplied)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "token => _groupStore!.LoadAsync(token)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "configuration = reconcileResult.Configuration;",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
             ".ReconcileAsync(configuration)",
+            appSource,
+            StringComparison.Ordinal);
+        var reconcile = appSource.IndexOf(
+            ".ReconcileLatestAsync(",
             StringComparison.Ordinal);
         var presentation = appSource.IndexOf(
             "_currentConfiguration = configuration;",
             StringComparison.Ordinal);
-        Assert.True(reconcile >= 0 && reconcile < presentation);
+        var suppliedGuard = appSource.IndexOf(
+            "if (!configurationWasSupplied)",
+            StringComparison.Ordinal);
+        Assert.True(
+            suppliedGuard >= 0
+            && suppliedGuard < reconcile
+            && reconcile < presentation);
         Assert.Contains(
             "Entry shortcut startup reconciliation requires repair.",
             appSource,

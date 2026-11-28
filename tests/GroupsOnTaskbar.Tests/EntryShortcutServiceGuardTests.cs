@@ -179,6 +179,86 @@ public sealed class EntryShortcutServiceGuardTests
                 files.DeletionLedgerPath).Load());
     }
 
+    [Fact]
+    public async Task ReconcileLatestAsync_HoldsLeaseFromLoadThroughSync()
+    {
+        using var files = new TestFiles();
+        using var loadEntered = new ManualResetEventSlim();
+        using var releaseLoad = new ManualResetEventSlim();
+        using var saveLeaseAttempted = new ManualResetEventSlim();
+        var fresh = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(
+                    Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                    "Fresh",
+                    0,
+                    [])
+            ]);
+        var service = files.CreateService();
+        var saveService = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeSyncLeaseAcquire = saveLeaseAttempted.Set
+            });
+        var saves = 0;
+        var reconcile = Task.Run(
+            () => service.ReconcileLatestAsync(
+                _ =>
+                {
+                    loadEntered.Set();
+                    releaseLoad.Wait();
+                    return Task.FromResult(fresh);
+                }));
+
+        Assert.True(loadEntered.Wait(TimeSpan.FromSeconds(5)));
+        var save = saveService.SaveAndSyncAsync(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty,
+            _ =>
+            {
+                Interlocked.Increment(ref saves);
+                return Task.FromResult(
+                    LauncherConfiguration.Empty);
+            });
+        Assert.True(
+            saveLeaseAttempted.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, Volatile.Read(ref saves));
+
+        releaseLoad.Set();
+        var reconcileResult = await reconcile;
+        var saveResult = await save;
+
+        Assert.Equal(fresh, reconcileResult.Configuration);
+        Assert.Contains(
+            reconcileResult.SyncResults,
+            result => result.Path.EndsWith(
+                fresh.Groups[0].EntryFileName,
+                StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(1, Volatile.Read(ref saves));
+        Assert.True(saveResult.StageResult.IsSuccess);
+    }
+
+    [Fact]
+    public async Task ReconcileLatestAsync_LoadFailureReturnsNoConfiguration()
+    {
+        using var files = new TestFiles();
+        var service = files.CreateService();
+
+        var result = await service.ReconcileLatestAsync(
+            _ => throw new IOException(
+                "simulated latest configuration load failure"));
+
+        Assert.Null(result.Configuration);
+        var failure = Assert.Single(result.SyncResults);
+        Assert.Equal(EntryShortcutSyncStatus.Failed, failure.Status);
+        Assert.Equal("IOException", failure.ExceptionType);
+        Assert.Contains(
+            "latest launcher configuration",
+            failure.SafeMessage!,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     private static byte[] WriteSentinel(string path)
     {
         byte[] sentinel =

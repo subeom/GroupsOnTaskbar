@@ -191,6 +191,7 @@ public partial class App : Application
 
     private async Task<bool> LoadLauncherConfigurationAsync(LauncherConfiguration? configuration = null)
     {
+        var configurationWasSupplied = configuration is not null;
         await _configurationLoadGate.WaitAsync();
         try
         {
@@ -260,30 +261,39 @@ public partial class App : Application
             }
 
             configuration ??= LauncherConfiguration.Empty;
-            try
+            if (!configurationWasSupplied)
             {
-                var shortcutResults =
-                    await _entryShortcutSyncService!
-                        .ReconcileAsync(configuration);
-                var repairMessages = shortcutResults
-                    .Where(result => !result.IsSuccess)
-                    .Select(result => result.SafeMessage
-                        ?? "A Start shortcut could not be synchronized.")
-                    .Distinct(StringComparer.Ordinal)
-                    .ToArray();
-                if (repairMessages.Length > 0 && _logger is not null)
+                try
                 {
-                    await _logger.WriteAsync(
-                        nameof(App),
-                        $"Entry shortcut startup reconciliation requires repair. {string.Join(" ", repairMessages)}");
+                    var reconcileResult =
+                        await _entryShortcutSyncService!
+                            .ReconcileLatestAsync(
+                                token => _groupStore!.LoadAsync(token));
+                    if (reconcileResult.Configuration is not null)
+                    {
+                        configuration = reconcileResult.Configuration;
+                    }
+
+                    var repairMessages = reconcileResult.SyncResults
+                        .Where(result => !result.IsSuccess)
+                        .Select(result => result.SafeMessage
+                            ?? "A Start shortcut could not be synchronized.")
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
+                    if (repairMessages.Length > 0 && _logger is not null)
+                    {
+                        await _logger.WriteAsync(
+                            nameof(App),
+                            $"Entry shortcut startup reconciliation requires repair. {string.Join(" ", repairMessages)}");
+                    }
                 }
-            }
-            catch (Exception exception)
-            {
-                if (_logger is not null)
+                catch (Exception exception)
                 {
-                    await _logger
-                        .WriteAsync(nameof(App), exception);
+                    if (_logger is not null)
+                    {
+                        await _logger
+                            .WriteAsync(nameof(App), exception);
+                    }
                 }
             }
 

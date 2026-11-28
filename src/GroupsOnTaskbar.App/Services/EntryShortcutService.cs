@@ -458,6 +458,85 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         }
     }
 
+    public async Task<EntryShortcutReconcileResult> ReconcileLatestAsync(
+        Func<CancellationToken, Task<LauncherConfiguration>> loadAsync,
+        CancellationToken cancellationToken = default,
+        Func<AppGroup, string>? iconProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(loadAsync);
+
+        EntryShortcutSyncLease syncLease;
+        try
+        {
+            syncLease = await AcquireSyncLeaseAsync(cancellationToken);
+        }
+        catch (Exception exception) when (
+            EntryShortcutDeletionLedger.IsPersistenceException(exception))
+        {
+            return new EntryShortcutReconcileResult(
+                Configuration: null,
+                SyncResults:
+                [
+                    EntryShortcutSyncResult.Failed(
+                        SyncLeasePath,
+                        exception,
+                        "The entry shortcut synchronization lease could not be acquired.")
+                ]);
+        }
+
+        using (syncLease)
+        {
+            LauncherConfiguration configuration;
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                configuration =
+                    await loadAsync(cancellationToken);
+                if (configuration is null)
+                {
+                    throw new InvalidOperationException(
+                        "The latest launcher configuration load returned null.");
+                }
+            }
+            catch (Exception exception)
+                when (exception is not OperationCanceledException)
+            {
+                return new EntryShortcutReconcileResult(
+                    Configuration: null,
+                    SyncResults:
+                    [
+                        EntryShortcutSyncResult.Failed(
+                            "entry-shortcut-reconcile",
+                            exception,
+                            "The latest launcher configuration could not be loaded for shortcut reconciliation.")
+                    ]);
+            }
+
+            EntryShortcutSyncResult[] syncResults;
+            try
+            {
+                syncResults = SyncConfigurationUnderLease(
+                    configuration,
+                    configuration,
+                    iconProvider);
+            }
+            catch (Exception exception)
+            {
+                syncResults =
+                [
+                    EntryShortcutSyncResult.Failed(
+                        _startFolderPath ?? "entry-shortcut-sync",
+                        exception,
+                        "The Start shortcuts could not be reconciled with the latest settings.")
+                ];
+            }
+
+            return new EntryShortcutReconcileResult(
+                configuration,
+                syncResults);
+        }
+    }
+
     private EntryShortcutSyncResult StageDeletionIntentsUnderLease(
         LauncherConfiguration previous,
         LauncherConfiguration next)
