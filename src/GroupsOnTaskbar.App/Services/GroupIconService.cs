@@ -20,20 +20,52 @@ public sealed record ShortcutIconAsset(
 public sealed record GroupIconResult(
     string Path,
     string Hash,
-    bool Unchanged)
+    bool Unchanged,
+    bool IsSuccess = true,
+    Exception? Error = null,
+    string? SafeMessage = null)
 {
     public string IconPath => Path;
 
     public string StateHash => Hash;
 
     public bool IsUnchanged => Unchanged;
+
+    public string? ExceptionType => Error?.GetType().Name;
+
+    public static GroupIconResult Failed(
+        Exception exception,
+        string? safeMessage = null)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return new(
+            string.Empty,
+            string.Empty,
+            Unchanged: false,
+            IsSuccess: false,
+            exception,
+            safeMessage
+            ?? "The group icon could not be generated. The group shortcut was not updated.");
+    }
 }
 
-public interface IGroupIconService
+public interface IGroupIconProvider
+{
+    Task<GroupIconResult> GetOrCreateAsync(
+        AppGroup group,
+        CancellationToken cancellationToken = default);
+}
+
+public interface IGroupIconService : IGroupIconProvider
 {
     Task<GroupIconResult> GetGroupIconPathAsync(
         AppGroup group,
         CancellationToken cancellationToken = default);
+
+    Task<GroupIconResult> IGroupIconProvider.GetOrCreateAsync(
+        AppGroup group,
+        CancellationToken cancellationToken)
+        => GetGroupIconPathAsync(group, cancellationToken);
 }
 
 public sealed class GroupIconService : IGroupIconService
@@ -140,6 +172,27 @@ public sealed class GroupIconService : IGroupIconService
             outputPath,
             hash,
             Unchanged: false);
+    }
+
+    public async Task<GroupIconResult> GetOrCreateAsync(
+        AppGroup group,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await GetGroupIconPathAsync(
+                group,
+                cancellationToken);
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return GroupIconResult.Failed(exception);
+        }
     }
 
     public string GetExpectedPath(

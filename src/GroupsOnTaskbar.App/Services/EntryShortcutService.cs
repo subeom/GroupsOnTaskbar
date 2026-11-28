@@ -27,18 +27,21 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
     private readonly string? _startFolderPath;
     private readonly EntryShortcutDeletionLedger _deletionLedger;
     private readonly string? _syncLeasePath;
+    private readonly IGroupIconProvider? _groupIconProvider;
     private readonly EntryShortcutServiceTestHooks? _testHooks;
 
     public EntryShortcutService(
         string? executablePath = null,
         string? iconPath = null,
-        string? startFolderPath = null)
+        string? startFolderPath = null,
+        IGroupIconProvider? groupIconProvider = null)
         : this(
             executablePath,
             iconPath,
             startFolderPath,
             deletionLedgerPath: null,
-            testHooks: null)
+            testHooks: null,
+            groupIconProvider: groupIconProvider)
     {
     }
 
@@ -52,7 +55,8 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             iconPath,
             startFolderPath,
             deletionLedgerPath: null,
-            testHooks: testHooks)
+            testHooks: testHooks,
+            groupIconProvider: null)
     {
     }
 
@@ -61,14 +65,16 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         string? iconPath,
         string? startFolderPath,
         string? deletionLedgerPath,
-        EntryShortcutServiceTestHooks? testHooks)
+        EntryShortcutServiceTestHooks? testHooks,
+        IGroupIconProvider? groupIconProvider = null)
         : this(
             executablePath,
             iconPath,
             startFolderPath,
             deletionLedgerPath,
             CreateSyncLeasePath(deletionLedgerPath),
-            testHooks)
+            testHooks,
+            groupIconProvider)
     {
     }
 
@@ -78,14 +84,16 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         string? startFolderPath,
         string? deletionLedgerPath,
         string? syncLeasePath,
-        EntryShortcutServiceTestHooks? testHooks)
+        EntryShortcutServiceTestHooks? testHooks,
+        IGroupIconProvider? groupIconProvider = null)
         : this(
             executablePath,
             iconPath,
             startFolderPath,
             CreateDeletionLedger(deletionLedgerPath),
             syncLeasePath,
-            testHooks)
+            testHooks,
+            groupIconProvider)
     {
     }
 
@@ -95,7 +103,8 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         string? startFolderPath,
         EntryShortcutDeletionLedger deletionLedger,
         string? syncLeasePath,
-        EntryShortcutServiceTestHooks? testHooks)
+        EntryShortcutServiceTestHooks? testHooks,
+        IGroupIconProvider? groupIconProvider)
     {
         _executablePath = NormalizeOptionalPath(
             executablePath
@@ -111,6 +120,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             ?? TryGetDefaultStartFolderPath());
         _deletionLedger = deletionLedger;
         _syncLeasePath = NormalizeOptionalPath(syncLeasePath);
+        _groupIconProvider = groupIconProvider;
         _testHooks = testHooks;
     }
 
@@ -401,10 +411,21 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             EntryShortcutSyncResult[] syncResults;
             try
             {
+                var groupIconResults =
+                    await ResolveGroupIconsAsync(
+                        savedConfiguration,
+                        iconProvider,
+                        cancellationToken);
                 syncResults = SyncConfigurationUnderLease(
                     previous,
                     savedConfiguration,
-                    iconProvider);
+                    iconProvider,
+                    groupIconResults);
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception exception)
             {
@@ -451,10 +472,16 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         using (syncLease)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var groupIconResults =
+                await ResolveGroupIconsAsync(
+                    configuration,
+                    iconProvider,
+                    cancellationToken);
             return SyncConfigurationUnderLease(
                 configuration,
                 configuration,
-                iconProvider);
+                iconProvider,
+                groupIconResults);
         }
     }
 
@@ -515,10 +542,21 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             EntryShortcutSyncResult[] syncResults;
             try
             {
+                var groupIconResults =
+                    await ResolveGroupIconsAsync(
+                        configuration,
+                        iconProvider,
+                        cancellationToken);
                 syncResults = SyncConfigurationUnderLease(
                     configuration,
                     configuration,
-                    iconProvider);
+                    iconProvider,
+                    groupIconResults);
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception exception)
             {
@@ -567,10 +605,57 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         }
     }
 
+    private async Task<IReadOnlyDictionary<Guid, GroupIconResult>?>
+        ResolveGroupIconsAsync(
+            LauncherConfiguration configuration,
+            Func<AppGroup, string>? synchronousIconProvider,
+            CancellationToken cancellationToken)
+    {
+        if (_groupIconProvider is null
+            || synchronousIconProvider is not null)
+        {
+            return null;
+        }
+
+        var results = new Dictionary<Guid, GroupIconResult>();
+        foreach (var group in configuration.Groups.OrderBy(
+            group => group.SortOrder))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            GroupIconResult result;
+            try
+            {
+                var providerResult =
+                    await _groupIconProvider
+                        .GetOrCreateAsync(
+                            group,
+                            cancellationToken);
+                result = providerResult
+                    ?? GroupIconResult.Failed(
+                        new InvalidOperationException(
+                            "The group icon provider returned no result."));
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                result = GroupIconResult.Failed(exception);
+            }
+
+            results[group.Id] = result;
+        }
+
+        return results;
+    }
+
     private EntryShortcutSyncResult[] SyncConfigurationUnderLease(
         LauncherConfiguration previous,
         LauncherConfiguration current,
-        Func<AppGroup, string>? iconProvider)
+        Func<AppGroup, string>? iconProvider,
+        IReadOnlyDictionary<Guid, GroupIconResult>? groupIconResults = null)
     {
         var results = CleanupAbandonedTransactionFiles();
         results.Add(CreateOrUpdateManager());
@@ -598,7 +683,44 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 continue;
             }
 
-            var iconPath = iconProvider?.Invoke(group) ?? _iconPath;
+            string iconPath;
+            if (groupIconResults is not null)
+            {
+                if (!groupIconResults.TryGetValue(
+                        group.Id,
+                        out var groupIconResult)
+                    || !groupIconResult.IsSuccess
+                    || string.IsNullOrWhiteSpace(groupIconResult.Path))
+                {
+                    var safeMessage = groupIconResult?.SafeMessage;
+                    if (string.IsNullOrWhiteSpace(safeMessage))
+                    {
+                        safeMessage =
+                            "The group icon could not be generated. The group shortcut was not updated.";
+                    }
+
+                    results.Add(
+                        EntryShortcutSyncResult.RepairRequired(
+                            EntryShortcutPaths.GetShortcutPath(
+                                _startFolderPath,
+                                group.EntryFileName),
+                            safeMessage,
+                            groupIconResult?.Error));
+                    continue;
+                }
+
+                iconPath = groupIconResult.Path;
+            }
+            else
+            {
+                iconPath = iconProvider?.Invoke(group)
+                    ?? _iconPath
+                    ?? string.Empty;
+            }
+
+            _testHooks?.BeforeGroupShortcutSync?.Invoke(
+                group,
+                iconPath);
             results.Add(
                 CreateOrUpdate(
                     EntryShortcutPaths.GetShortcutPath(
@@ -606,7 +728,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                         group.EntryFileName),
                     _executablePath ?? string.Empty,
                     group,
-                    iconPath ?? string.Empty));
+                    iconPath));
         }
 
         HashSet<string> pendingFileNames;
@@ -2050,6 +2172,8 @@ internal sealed class EntryShortcutServiceTestHooks
     public Action? BeforeSyncLeaseAcquire { get; init; }
 
     public Action<string>? BeforeTransactionArtifactDelete { get; init; }
+
+    public Action<AppGroup, string>? BeforeGroupShortcutSync { get; init; }
 
     public Func<string, EntryShortcutInspection>?
         InspectShortcutForReconciliation { get; init; }

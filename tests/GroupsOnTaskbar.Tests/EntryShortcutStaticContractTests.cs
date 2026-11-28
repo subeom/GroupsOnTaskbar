@@ -170,6 +170,78 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
+    public void App_owns_group_icon_generation_for_shortcut_transactions()
+    {
+        var appSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
+        var settingsControllerSource = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "Windows",
+                "SettingsWindowController.cs"));
+        var groupIconSource = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "Services",
+                "GroupIconService.cs"));
+        var shortcutServiceCreation = appSource.IndexOf(
+            "_shortcutIconService = new ShortcutIconService",
+            StringComparison.Ordinal);
+        var groupIconServiceCreation = appSource.IndexOf(
+            "_groupIconService = new GroupIconService",
+            StringComparison.Ordinal);
+        var entryServiceCreation = appSource.IndexOf(
+            "_entryShortcutSyncService = new EntryShortcutService",
+            StringComparison.Ordinal);
+
+        Assert.True(
+            shortcutServiceCreation >= 0
+            && shortcutServiceCreation < groupIconServiceCreation
+            && groupIconServiceCreation < entryServiceCreation);
+        Assert.Equal(
+            1,
+            appSource.Split(
+                "_groupIconService = new GroupIconService",
+                StringSplitOptions.None).Length - 1);
+        Assert.Contains(
+            "groupIconProvider: _groupIconService",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "&& _groupIconService is not null",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "new LauncherViewModel(_shortcutIconService)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"Taskbar Groups\"",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"Icons\"",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"Taskbar Groups\",",
+            groupIconSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "new EntryShortcutService",
+            settingsControllerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_entryShortcutSyncService,",
+            settingsControllerSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Entry_shortcut_publish_has_verified_atomic_rollback_hooks()
     {
         var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(

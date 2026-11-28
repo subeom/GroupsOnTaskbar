@@ -241,6 +241,160 @@ public sealed class EntryShortcutServiceGuardTests
     }
 
     [Fact]
+    public async Task SaveAndSyncAsync_UsesGeneratedGroupIconsAfterSave()
+    {
+        using var files = new TestFiles();
+        var first = new AppGroup(
+            Guid.Parse("11111111-1111-1111-1111-111111111111"),
+            "First",
+            0,
+            []);
+        var second = new AppGroup(
+            Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            "Second",
+            1,
+            []);
+        var current = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [first, second]);
+        var iconPaths = new Dictionary<Guid, string>
+        {
+            [first.Id] = Path.Combine(files.Root, "first.ico"),
+            [second.Id] = Path.Combine(files.Root, "second.ico")
+        };
+        var saved = false;
+        var provider = new FakeGroupIconProvider(
+            group =>
+            {
+                Assert.True(saved);
+                return new GroupIconResult(
+                    iconPaths[group.Id],
+                    "hash",
+                    Unchanged: false);
+            });
+        var capturedIcons = new Dictionary<Guid, string>();
+        var service = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeGroupShortcutSync =
+                    (group, iconPath) => capturedIcons[group.Id] = iconPath
+            },
+            provider);
+
+        var result = await service.SaveAndSyncAsync(
+            LauncherConfiguration.Empty,
+            current,
+            _ =>
+            {
+                saved = true;
+                return Task.FromResult(current);
+            });
+
+        Assert.True(result.StageResult.IsSuccess);
+        Assert.Equal(current, result.SavedConfiguration);
+        Assert.Equal(
+            new[] { first.Id, second.Id },
+            provider.Calls);
+        Assert.Equal(iconPaths.Count, capturedIcons.Count);
+        Assert.All(
+            iconPaths,
+            pair => Assert.Equal(pair.Value, capturedIcons[pair.Key]));
+    }
+
+    [Fact]
+    public async Task SaveAndSyncAsync_SkipsShortcutForFailedGroupIcon()
+    {
+        using var files = new TestFiles();
+        var failed = new AppGroup(
+            Guid.Parse("33333333-3333-3333-3333-333333333333"),
+            "Failed icon",
+            0,
+            []);
+        var successful = new AppGroup(
+            Guid.Parse("44444444-4444-4444-4444-444444444444"),
+            "Successful icon",
+            1,
+            []);
+        var current = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [failed, successful]);
+        var successfulIconPath = Path.Combine(
+            files.Root,
+            "successful.ico");
+        var provider = new FakeGroupIconProvider(
+            group => group.Id == failed.Id
+                ? GroupIconResult.Failed(
+                    new IOException("simulated icon generation failure"),
+                    "The Work icon could not be generated. Repair is required.")
+                : new GroupIconResult(
+                    successfulIconPath,
+                    "hash",
+                    Unchanged: false));
+        var capturedIcons = new Dictionary<Guid, string>();
+        var service = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeGroupShortcutSync =
+                    (group, iconPath) => capturedIcons[group.Id] = iconPath
+            },
+            provider);
+        var result = await service.SaveAndSyncAsync(
+            LauncherConfiguration.Empty,
+            current,
+            _ => Task.FromResult(current));
+
+        var failedShortcutPath = Path.Combine(
+            files.Root,
+            failed.EntryFileName);
+        var repair = Assert.Single(
+            result.SyncResults,
+            syncResult => syncResult.Path == failedShortcutPath);
+        Assert.Equal(
+            EntryShortcutSyncStatus.RepairRequired,
+            repair.Status);
+        Assert.Equal("IOException", repair.ExceptionType);
+        Assert.Single(capturedIcons);
+        Assert.DoesNotContain(failed.Id, capturedIcons.Keys);
+        Assert.Equal(successfulIconPath, capturedIcons[successful.Id]);
+    }
+
+    [Fact]
+    public async Task ReconcileLatestAsync_UsesGeneratedGroupIcon()
+    {
+        using var files = new TestFiles();
+        var group = new AppGroup(
+            Guid.Parse("55555555-5555-5555-5555-555555555555"),
+            "Reconciled",
+            0,
+            []);
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [group]);
+        var iconPath = Path.Combine(files.Root, "reconciled.ico");
+        var provider = new FakeGroupIconProvider(
+            _ => new GroupIconResult(
+                iconPath,
+                "hash",
+                Unchanged: true));
+        var capturedIconPath = string.Empty;
+        var service = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeGroupShortcutSync =
+                    (_, resolvedIconPath) =>
+                        capturedIconPath = resolvedIconPath
+            },
+            provider);
+
+        var result = await service.ReconcileLatestAsync(
+            _ => Task.FromResult(configuration));
+
+        Assert.Equal(configuration, result.Configuration);
+        Assert.Equal(new[] { group.Id }, provider.Calls);
+        Assert.Equal(iconPath, capturedIconPath);
+    }
+
+    [Fact]
     public async Task ReconcileLatestAsync_LoadFailureReturnsNoConfiguration()
     {
         using var files = new TestFiles();
@@ -434,13 +588,15 @@ public sealed class EntryShortcutServiceGuardTests
         public string DeletionLedgerPath { get; }
 
         public EntryShortcutService CreateService(
-            EntryShortcutServiceTestHooks? testHooks = null)
+            EntryShortcutServiceTestHooks? testHooks = null,
+            IGroupIconProvider? groupIconProvider = null)
             => new(
                 ExecutablePath,
                 IconPath,
                 Root,
                 DeletionLedgerPath,
-                testHooks);
+                testHooks,
+                groupIconProvider);
 
         public void Dispose()
         {
@@ -448,6 +604,22 @@ public sealed class EntryShortcutServiceGuardTests
             {
                 Directory.Delete(Root, recursive: true);
             }
+        }
+    }
+
+    private sealed class FakeGroupIconProvider(
+        Func<AppGroup, GroupIconResult> resolve)
+        : IGroupIconProvider
+    {
+        public List<Guid> Calls { get; } = [];
+
+        public Task<GroupIconResult> GetOrCreateAsync(
+            AppGroup group,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls.Add(group.Id);
+            return Task.FromResult(resolve(group));
         }
     }
 }

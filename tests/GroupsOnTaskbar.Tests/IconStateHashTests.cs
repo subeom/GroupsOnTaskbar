@@ -130,6 +130,37 @@ public sealed class IconStateHashTests
             Assert.Empty(Directory.GetFiles(files.Root, ".*.tmp"));
         }
 
+        [Fact]
+        public async Task Async_provider_returns_repairable_failure()
+        {
+            using var files = new IconTestFiles();
+            var blockedOutputRoot = Path.Combine(
+                files.Root,
+                "blocked-output");
+            File.WriteAllText(blockedOutputRoot, "not a directory");
+            var shortcut = CreateShortcut(
+                "11111111-1111-1111-1111-111111111111",
+                0);
+            var group = CreateGroup(shortcut);
+            var service = new GroupIconService(
+                new FakeShortcutIconProvider(
+                    new Dictionary<Guid, ShortcutIconAsset>
+                    {
+                        [shortcut.Id] = CreateAsset("valid")
+                    }),
+                blockedOutputRoot);
+
+            var result = await service.GetOrCreateAsync(group);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("IOException", result.ExceptionType);
+            Assert.Empty(result.Path);
+            Assert.Contains(
+                "not updated",
+                result.SafeMessage!,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
         private static AppGroup CreateGroup(params AppShortcut[] shortcuts)
             => new(
                 Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),

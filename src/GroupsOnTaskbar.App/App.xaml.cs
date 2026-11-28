@@ -22,6 +22,8 @@ public partial class App : Application
     private LauncherViewModel? _launcherViewModel;
     private IGroupStore? _groupStore;
     private StartupConfigurationLoader? _startupConfigurationLoader;
+    private ShortcutIconService? _shortcutIconService;
+    private GroupIconService? _groupIconService;
     private IEntryShortcutSyncService? _entryShortcutSyncService;
     private IAppLogger? _logger;
     private readonly SemaphoreSlim _configurationLoadGate = new(1, 1);
@@ -57,6 +59,8 @@ public partial class App : Application
             && _launcherViewModel is not null
             && _groupStore is not null
             && _startupConfigurationLoader is not null
+            && _shortcutIconService is not null
+            && _groupIconService is not null
             && _entryShortcutSyncService is not null
             && _logger is not null)
         {
@@ -67,14 +71,32 @@ public partial class App : Application
         _logger = new LocalFileLogger(dataRoot);
         _groupStore = new JsonGroupStore(dataRoot);
         _startupConfigurationLoader = new StartupConfigurationLoader(_groupStore);
+        _shortcutIconService = new ShortcutIconService(dataRoot, _logger);
+        var localApplicationData = Path.GetDirectoryName(
+            dataRoot.TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar));
+        if (string.IsNullOrWhiteSpace(localApplicationData))
+        {
+            throw new InvalidOperationException(
+                "The local application data folder is unavailable.");
+        }
+
+        var groupIconOutputRoot = Path.Combine(
+            localApplicationData,
+            "Taskbar Groups",
+            "Icons");
+        _groupIconService = new GroupIconService(
+            groupIconOutputRoot,
+            _shortcutIconService);
         _entryShortcutSyncService = new EntryShortcutService(
             iconPath: Path.Combine(
                 AppContext.BaseDirectory,
                 "Assets",
-                "AppIcon.ico"));
+                "AppIcon.ico"),
+            groupIconProvider: _groupIconService);
 
-        var iconService = new ShortcutIconService(dataRoot, _logger);
-        _launcherViewModel = new LauncherViewModel(iconService);
+        _launcherViewModel = new LauncherViewModel(_shortcutIconService);
         var launchService = new ShellAppLaunchService(new ProcessShellExecutor());
 
         _mainWindow = new MainWindow(_launcherViewModel);
