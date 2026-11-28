@@ -22,6 +22,7 @@ public sealed partial class ManagerWindow : Window
 
     private bool _isSaving;
     private bool _closeAfterSave;
+    private bool _allowCloseWhileInteractionLocked;
 
     public ManagerWindow(ManagerViewModel viewModel)
     {
@@ -66,18 +67,31 @@ public sealed partial class ManagerWindow : Window
                 "Settings are saving; wait for the current save to finish.");
         }
 
+        ManagerCommandResult? result = null;
         try
         {
             _isSaving = true;
-            var result = await SaveManagerAsync();
+            ViewModel.IsApplyingSavedConfiguration = true;
+            result = await SaveManagerAsync();
             await HandleCommandResultAsync(result);
             return result;
         }
         finally
         {
-            _isSaving = false;
-            SyncPresentationFromViewModel();
-            CloseIfRequestedAfterSave();
+            try
+            {
+                SyncPresentationFromViewModel();
+                if (result?.Success == true && _closeAfterSave)
+                {
+                    CloseWindowAfterSaveWhileLocked();
+                }
+            }
+            finally
+            {
+                _closeAfterSave = false;
+                _isSaving = false;
+                ViewModel.IsApplyingSavedConfiguration = false;
+            }
         }
     }
 
@@ -135,7 +149,8 @@ public sealed partial class ManagerWindow : Window
         AppWindow sender,
         AppWindowClosingEventArgs args)
     {
-        if (ViewModel.IsInteractionLocked || _isSaving)
+        if (!_allowCloseWhileInteractionLocked
+            && (ViewModel.IsInteractionLocked || _isSaving))
         {
             args.Cancel = true;
         }
@@ -371,10 +386,12 @@ public sealed partial class ManagerWindow : Window
             return;
         }
 
+        ManagerCommandResult? result = null;
         try
         {
             _isSaving = true;
-            var result = await SaveManagerAsync();
+            ViewModel.IsApplyingSavedConfiguration = true;
+            result = await SaveManagerAsync();
             await HandleCommandResultAsync(result);
         }
         catch (Exception exception)
@@ -385,49 +402,69 @@ public sealed partial class ManagerWindow : Window
         }
         finally
         {
-            _isSaving = false;
-            SyncPresentationFromViewModel();
-            CloseIfRequestedAfterSave();
+            try
+            {
+                SyncPresentationFromViewModel();
+                if (result?.Success == true && _closeAfterSave)
+                {
+                    CloseWindowAfterSaveWhileLocked();
+                }
+            }
+            finally
+            {
+                _closeAfterSave = false;
+                _isSaving = false;
+                ViewModel.IsApplyingSavedConfiguration = false;
+            }
         }
     }
 
     private async Task<ManagerCommandResult> SaveManagerAsync()
     {
-        ViewModel.IsApplyingSavedConfiguration = true;
+        ManagerCommandResult result;
         try
         {
-            var result = await ViewModel.SaveCommandAsync();
-            if (!result.Success
-                || ViewModel.LastSavedConfiguration
-                    is not { } savedConfiguration)
-            {
-                return result;
-            }
-
-            try
-            {
-                var saveCompleted = SaveCompletedAsync;
-                if (saveCompleted is not null)
-                {
-                    await saveCompleted(
-                        new ManagerSavedEventArgs(savedConfiguration));
-                }
-            }
-            catch (Exception exception)
+            result = await ViewModel.SaveCommandAsync();
+        }
+        catch (Exception exception)
+        {
+            if (!ViewModel.HasErrorMessage)
             {
                 ViewModel.SetErrorMessage(
-                    "Settings were saved, but the Manager could not apply them to the running app.");
-                return ManagerCommandResult.Failed(
-                    "Settings were saved, but the running app could not apply them.",
-                    exception);
+                    "Settings could not be saved. Review the application log and try again.");
             }
 
+            return ManagerCommandResult.Failed(
+                "Settings could not be saved. Review the error banner and try again.",
+                exception);
+        }
+
+        if (!result.Success
+            || ViewModel.LastSavedConfiguration
+                is not { } savedConfiguration)
+        {
             return result;
         }
-        finally
+
+        try
         {
-            ViewModel.IsApplyingSavedConfiguration = false;
+            var saveCompleted = SaveCompletedAsync;
+            if (saveCompleted is not null)
+            {
+                await saveCompleted(
+                    new ManagerSavedEventArgs(savedConfiguration));
+            }
         }
+        catch (Exception exception)
+        {
+            ViewModel.SetErrorMessage(
+                "Settings were saved, but the Manager could not apply them to the running app.");
+            return ManagerCommandResult.Failed(
+                "Settings were saved, but the running app could not apply them.",
+                exception);
+        }
+
+        return result;
     }
 
     internal void RequestCloseAfterSave()
@@ -573,17 +610,30 @@ public sealed partial class ManagerWindow : Window
             return;
         }
 
-        _isSaving = true;
+        ManagerCommandResult? result = null;
         try
         {
-            await HandleCommandResultAsync(
-                await SaveManagerAsync());
+            _isSaving = true;
+            ViewModel.IsApplyingSavedConfiguration = true;
+            result = await SaveManagerAsync();
+            await HandleCommandResultAsync(result);
         }
         finally
         {
-            _isSaving = false;
-            SyncPresentationFromViewModel();
-            CloseIfRequestedAfterSave();
+            try
+            {
+                SyncPresentationFromViewModel();
+                if (result?.Success == true && _closeAfterSave)
+                {
+                    CloseWindowAfterSaveWhileLocked();
+                }
+            }
+            finally
+            {
+                _closeAfterSave = false;
+                _isSaving = false;
+                ViewModel.IsApplyingSavedConfiguration = false;
+            }
         }
     }
 
@@ -610,17 +660,17 @@ public sealed partial class ManagerWindow : Window
         }
     }
 
-    private void CloseIfRequestedAfterSave()
+    private void CloseWindowAfterSaveWhileLocked()
     {
-        if (!_closeAfterSave
-            || _isSaving
-            || ViewModel.IsInteractionLocked)
+        _allowCloseWhileInteractionLocked = true;
+        try
         {
-            return;
+            Close();
         }
-
-        _closeAfterSave = false;
-        Close();
+        finally
+        {
+            _allowCloseWhileInteractionLocked = false;
+        }
     }
 
     private void ShowCommandResult(ManagerCommandResult result)

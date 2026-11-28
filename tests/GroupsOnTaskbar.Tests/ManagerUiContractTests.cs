@@ -105,7 +105,7 @@ public sealed class ManagerUiContractTests
     }
 
     [Fact]
-    public void Manager_close_is_requested_after_post_save_lock_is_released()
+    public void Manager_save_close_bypasses_only_the_automatic_close_lock()
     {
         var windowSource = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
@@ -116,25 +116,36 @@ public sealed class ManagerUiContractTests
             "GroupsOnTaskbar.App",
             "Windows",
             "ManagerWindowController.cs"));
-        var unlock = windowSource.IndexOf(
-            "ViewModel.IsApplyingSavedConfiguration = false;",
+        var closeHelper = GetMethodSource(
+            windowSource,
+            "private void CloseWindowAfterSaveWhileLocked");
+        var closingHandler = GetMethodSource(
+            windowSource,
+            "private void OnAppWindowClosing");
+        var close = closeHelper.IndexOf(
+            "Close();",
             StringComparison.Ordinal);
-        var closeAfterSave = windowSource.IndexOf(
-            "CloseIfRequestedAfterSave();",
-            unlock,
+        var allowClose = closeHelper.IndexOf(
+            "_allowCloseWhileInteractionLocked = true;",
+            StringComparison.Ordinal);
+        var restoreGuard = closeHelper.IndexOf(
+            "_allowCloseWhileInteractionLocked = false;",
+            close,
             StringComparison.Ordinal);
 
         Assert.Contains(
             "window.RequestCloseAfterSave();",
             controllerSource,
             StringComparison.Ordinal);
-        Assert.True(unlock >= 0 && closeAfterSave > unlock);
+        Assert.True(allowClose >= 0 && close > allowClose);
+        Assert.True(restoreGuard > close);
         Assert.Contains(
-            "|| ViewModel.IsInteractionLocked",
-            windowSource[
-                windowSource.IndexOf(
-                    "private void CloseIfRequestedAfterSave",
-                    StringComparison.Ordinal)..],
+            "if (!_allowCloseWhileInteractionLocked",
+            closingHandler,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "&& (ViewModel.IsInteractionLocked || _isSaving))",
+            closingHandler,
             StringComparison.Ordinal);
     }
 
@@ -201,7 +212,7 @@ public sealed class ManagerUiContractTests
     }
 
     [Fact]
-    public void Manager_save_lock_covers_save_and_apply_callback()
+    public void Manager_save_helper_requires_a_caller_owned_apply_lock()
     {
         var source = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
@@ -216,29 +227,85 @@ public sealed class ManagerUiContractTests
         var save = method.IndexOf(
             "await ViewModel.SaveCommandAsync()",
             StringComparison.Ordinal);
+        var saveTry = method.IndexOf(
+            "try",
+            StringComparison.Ordinal);
+        var saveCatch = method.IndexOf(
+            "catch (Exception",
+            save,
+            StringComparison.Ordinal);
         var apply = method.IndexOf(
             "await saveCompleted(",
             StringComparison.Ordinal);
-        var unlock = method.IndexOf(
+
+        Assert.True(saveTry >= 0 && saveTry < save);
+        Assert.True(saveCatch > save);
+        Assert.True(apply > save);
+        Assert.Equal(-1, lockStart);
+        Assert.DoesNotContain(
             "ViewModel.IsApplyingSavedConfiguration = false;",
+            method,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "return ManagerCommandResult.Failed(",
+            method,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("private async void OnSaveButtonClick")]
+    [InlineData("private async void OnSaveKeyboardAcceleratorInvoked")]
+    [InlineData("internal async Task<ManagerCommandResult> RepairEntriesAsync")]
+    public void Manager_save_callers_keep_locks_until_after_close(
+        string signature)
+    {
+        var source = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ManagerWindow.xaml.cs"));
+        var handler = GetMethodSource(source, signature);
+        var savingLock = handler.IndexOf(
+            "_isSaving = true;",
+            StringComparison.Ordinal);
+        var applyLock = handler.IndexOf(
+            "ViewModel.IsApplyingSavedConfiguration = true;",
+            StringComparison.Ordinal);
+        var save = handler.IndexOf(
+            "await SaveManagerAsync()",
+            StringComparison.Ordinal);
+        var close = handler.IndexOf(
+            "CloseWindowAfterSaveWhileLocked();",
+            StringComparison.Ordinal);
+        var successfulCloseCondition = handler.IndexOf(
+            "if (result?.Success == true && _closeAfterSave)",
+            StringComparison.Ordinal);
+        var closeRequestReset = handler.IndexOf(
+            "_closeAfterSave = false;",
+            Math.Max(close, 0),
+            StringComparison.Ordinal);
+        var savingUnlock = handler.IndexOf(
+            "_isSaving = false;",
+            Math.Max(close, 0),
+            StringComparison.Ordinal);
+        var applyUnlock = handler.IndexOf(
+            "ViewModel.IsApplyingSavedConfiguration = false;",
+            Math.Max(close, 0),
+            StringComparison.Ordinal);
+        var closeFinally = handler.IndexOf(
+            "finally",
+            Math.Max(close, 0),
             StringComparison.Ordinal);
 
-        Assert.True(lockStart >= 0);
-        Assert.True(save > lockStart);
-        Assert.True(apply > save);
-        Assert.True(unlock > apply);
-        Assert.Equal(
-            -1,
-            method.IndexOf(
-                "ViewModel.IsApplyingSavedConfiguration = true;",
-                lockStart + 1,
-                StringComparison.Ordinal));
-        Assert.Equal(
-            -1,
-            method.IndexOf(
-                "ViewModel.IsApplyingSavedConfiguration = false;",
-                unlock + 1,
-                StringComparison.Ordinal));
+        Assert.True(savingLock >= 0 && savingLock < save);
+        Assert.True(applyLock > savingLock && applyLock < save);
+        Assert.True(close > save);
+        Assert.True(
+            successfulCloseCondition >= 0
+            && successfulCloseCondition < close);
+        Assert.True(closeRequestReset > close);
+        Assert.True(savingUnlock > closeRequestReset);
+        Assert.True(applyUnlock > savingUnlock);
+        Assert.True(closeFinally > close && closeFinally < savingUnlock);
     }
 
     private static string GetMethodSource(string source, string signature)
