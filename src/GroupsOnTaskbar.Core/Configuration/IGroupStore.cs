@@ -4,6 +4,13 @@ namespace GroupsOnTaskbar.Core.Configuration;
 
 public interface IGroupStore : IGroupReader
 {
+    new Task<LauncherConfiguration> LoadAsync(
+        CancellationToken cancellationToken = default);
+
+    Task<LauncherConfiguration> IGroupReader.LoadAsync(
+        CancellationToken cancellationToken)
+        => LoadAsync(cancellationToken);
+
     Task SaveAsync(
         LauncherConfiguration configuration,
         CancellationToken cancellationToken = default);

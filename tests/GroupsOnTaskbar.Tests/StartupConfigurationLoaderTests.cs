@@ -1,3 +1,4 @@
+using System.Reflection;
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Models;
 
@@ -5,6 +6,50 @@ namespace GroupsOnTaskbar.Tests;
 
 public sealed class StartupConfigurationLoaderTests
 {
+    [Fact]
+    public void IGroupStore_DeclaresPreTask9LoadAsyncSlotSeparately()
+    {
+        var storeMethod = Assert.Single(
+            typeof(IGroupStore).GetMethods(
+                BindingFlags.Public
+                | BindingFlags.Instance
+                | BindingFlags.DeclaredOnly),
+            method => method.Name == nameof(IGroupStore.LoadAsync));
+        var readerMethod = Assert.Single(
+            typeof(IGroupReader).GetMethods(
+                BindingFlags.Public
+                | BindingFlags.Instance
+                | BindingFlags.DeclaredOnly),
+            method => method.Name == nameof(IGroupReader.LoadAsync));
+
+        Assert.Equal(typeof(IGroupStore), storeMethod.DeclaringType);
+        Assert.Equal(typeof(IGroupReader), readerMethod.DeclaringType);
+        Assert.True(storeMethod.IsAbstract);
+        Assert.True(readerMethod.IsAbstract);
+        Assert.NotEqual(readerMethod.MetadataToken, storeMethod.MetadataToken);
+    }
+
+    [Fact]
+    public async Task IGroupReaderDefaultLoadStateAsync_UsesExplicitIGroupStoreLoadAsync()
+    {
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "Explicit legacy", 0, [])]);
+        var implementation = new ExplicitGroupStore(configuration);
+        IGroupStore store = implementation;
+
+        Assert.Same(configuration, await store.LoadAsync());
+
+        var state = await ((IGroupReader)store).LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, state.Kind);
+        Assert.Same(configuration, state.Configuration);
+        Assert.Equal(string.Empty, state.SettingsPath);
+        Assert.Empty(state.Reasons);
+        Assert.Null(state.SourceFingerprint);
+        Assert.Equal(2, implementation.LoadCallCount);
+    }
+
     [Fact]
     public async Task LoadAsync_WhenStoreLoadsV2_ReturnsConfiguration()
     {
@@ -456,5 +501,27 @@ public sealed class StartupConfigurationLoaderTests
             BackUpAndResetCallCount++;
             return Task.FromResult("backup.json");
         }
+    }
+
+    private sealed class ExplicitGroupStore(
+        LauncherConfiguration configuration) : IGroupStore
+    {
+        public int LoadCallCount { get; private set; }
+
+        Task<LauncherConfiguration> IGroupStore.LoadAsync(
+            CancellationToken cancellationToken)
+        {
+            LoadCallCount++;
+            return Task.FromResult(configuration);
+        }
+
+        Task IGroupStore.SaveAsync(
+            LauncherConfiguration configuration,
+            CancellationToken cancellationToken)
+            => Task.CompletedTask;
+
+        Task<string> IGroupStore.BackUpAndResetAsync(
+            CancellationToken cancellationToken)
+            => Task.FromResult("backup.json");
     }
 }

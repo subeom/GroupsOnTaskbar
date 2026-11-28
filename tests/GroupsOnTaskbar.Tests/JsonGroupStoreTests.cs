@@ -1303,7 +1303,7 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
-    public async Task BackUpAndResetAsync_WhenBackupChangesBeforeRestore_RejectsRestoreAndPreservesJournal()
+    public async Task BackUpAndResetAsync_WhenBackupWriteIsAttemptedBeforeRestore_IsDeniedAndRestoresOriginal()
     {
         using var temporaryDirectory = new TemporaryDirectory();
         var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
@@ -1314,6 +1314,7 @@ public sealed class JsonGroupStoreTests
         await File.WriteAllBytesAsync(settingsPath, originalBytes);
         var tamperedBackupBytes = "{ tampered-backup"u8.ToArray();
         var settingsDeleted = false;
+        IOException? writeFailure = null;
         var store = new JsonGroupStore(
             temporaryDirectory.Path,
             new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
@@ -1332,7 +1333,15 @@ public sealed class JsonGroupStoreTests
 
                     settingsDeleted = true;
                     File.Delete(settingsPath);
-                    File.WriteAllBytes(backupPath, tamperedBackupBytes);
+                    try
+                    {
+                        File.WriteAllBytes(backupPath, tamperedBackupBytes);
+                    }
+                    catch (IOException exception)
+                    {
+                        writeFailure = exception;
+                        throw;
+                    }
                 }
             });
 
@@ -1341,15 +1350,14 @@ public sealed class JsonGroupStoreTests
         var state = await store.LoadStateAsync();
 
         Assert.IsNotType<ConfigurationSourceChangedException>(exception);
-        Assert.Contains(
-            "restart recovery",
-            exception.Message,
-            StringComparison.OrdinalIgnoreCase);
-        Assert.False(File.Exists(settingsPath));
-        Assert.Equal(tamperedBackupBytes, await File.ReadAllBytesAsync(backupPath));
-        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.NotNull(writeFailure);
+        Assert.Same(writeFailure, exception);
+        Assert.True(settingsDeleted);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
-        Assert.Equal(ConfigurationLoadKind.Unreadable, state.Kind);
+        Assert.Equal(ConfigurationLoadKind.Corrupt, state.Kind);
     }
 
     [Fact]
@@ -1403,7 +1411,7 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
-    public async Task BackUpAndResetAsync_WhenFinalBackupVerificationIsTampered_RestoresOriginalWithoutReset()
+    public async Task BackUpAndResetAsync_WhenFinalBackupWriteIsAttempted_IsDeniedAndRestoresOriginal()
     {
         using var temporaryDirectory = new TemporaryDirectory();
         var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
@@ -1414,6 +1422,7 @@ public sealed class JsonGroupStoreTests
         await File.WriteAllBytesAsync(settingsPath, originalBytes);
         var finalVerificationCalled = false;
         var originalWasDisplacedAtFinalVerification = false;
+        IOException? writeFailure = null;
         var hooks = new JsonGroupStoreTestHooks
         {
             BeforeFinalBackupVerification = path =>
@@ -1421,12 +1430,20 @@ public sealed class JsonGroupStoreTests
                 finalVerificationCalled = true;
                 originalWasDisplacedAtFinalVerification = !File.Exists(settingsPath);
                 Assert.Equal(backupPath, path);
-                using var stream = new FileStream(
-                    path,
-                    FileMode.Append,
-                    FileAccess.Write,
-                    FileShare.None);
-                stream.WriteByte(0);
+                try
+                {
+                    using var stream = new FileStream(
+                        path,
+                        FileMode.Append,
+                        FileAccess.Write,
+                        FileShare.None);
+                    stream.WriteByte(0);
+                }
+                catch (IOException exception)
+                {
+                    writeFailure = exception;
+                    throw;
+                }
             }
         };
         var store = new JsonGroupStore(
@@ -1440,13 +1457,54 @@ public sealed class JsonGroupStoreTests
         Assert.IsNotType<ConfigurationSourceChangedException>(exception);
         Assert.True(finalVerificationCalled);
         Assert.True(originalWasDisplacedAtFinalVerification);
-        Assert.Contains("backup length", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(writeFailure);
+        Assert.Same(writeFailure, exception);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(settingsPath));
-        Assert.Equal(originalBytes.Length + 1, (await File.ReadAllBytesAsync(backupPath)).Length);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
         Assert.Empty(
             Directory.GetFiles(
                 temporaryDirectory.Path,
                 "settings-v1.pre-reset-*.json"));
+        Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhileBackupLeaseIsActive_DeniesIndependentWriteAccess()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName);
+        var originalBytes = """{"schemaVersion":99,"revision":"old"}"""u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var writeWasAttempted = false;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeFinalBackupVerification = path =>
+                {
+                    writeWasAttempted = true;
+                    Assert.Throws<IOException>(() =>
+                    {
+                        using var stream = new FileStream(
+                            path,
+                            FileMode.Open,
+                            FileAccess.Write,
+                            FileShare.Delete);
+                        stream.WriteByte(0);
+                    });
+                }
+            });
+
+        await store.BackUpAndResetAsync();
+
+        Assert.True(writeWasAttempted);
+        var backupPath = Assert.Single(
+            Directory.GetFiles(
+                temporaryDirectory.Path,
+                "settings-v1.corrupt-*.json"));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.Equivalent(LauncherConfiguration.Empty, await store.LoadAsync());
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
     }
 
@@ -1505,7 +1563,6 @@ public sealed class JsonGroupStoreTests
         var settingsMoveEntered = false;
         var temporaryBytesWereWritten = false;
         var backupExistedAtResetMove = false;
-        var backupHashWasValidAtResetMove = false;
         var hooks = new JsonGroupStoreTestHooks
         {
             BeforeMove = (candidatePath, destinationPath) =>
@@ -1522,9 +1579,6 @@ public sealed class JsonGroupStoreTests
                 temporaryBytesWereWritten =
                     File.Exists(candidatePath) && File.ReadAllBytes(candidatePath).LongLength > 0;
                 backupExistedAtResetMove = File.Exists(backupPath);
-                backupHashWasValidAtResetMove =
-                    backupExistedAtResetMove
-                    && Sha256(File.ReadAllBytes(backupPath)) == Sha256(originalBytes);
                 File.WriteAllBytes(settingsPath, newerBytes);
             }
         };
@@ -1540,7 +1594,6 @@ public sealed class JsonGroupStoreTests
         Assert.True(settingsMoveEntered);
         Assert.True(temporaryBytesWereWritten);
         Assert.True(backupExistedAtResetMove);
-        Assert.True(backupHashWasValidAtResetMove);
         Assert.Equal(settingsPath, exception.SettingsPath);
         Assert.Contains("changed", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));

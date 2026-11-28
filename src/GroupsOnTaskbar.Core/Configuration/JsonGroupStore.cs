@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Microsoft.Win32.SafeHandles;
 using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Validation;
 
@@ -14,6 +16,8 @@ public sealed class JsonGroupStore : IGroupStore
     private const int WindowsSharingViolation = 32;
     private const int WindowsLockViolation = 33;
     private const int MacOsWouldBlock = 35;
+    private const int UnixFileLockExclusive = 2;
+    private const int UnixFileLockNonBlocking = 4;
 
     private static readonly JsonTypeInfo<LauncherConfiguration> LauncherConfigurationTypeInfo =
         LauncherConfigurationJsonContext.Default.LauncherConfiguration;
@@ -378,7 +382,7 @@ public sealed class JsonGroupStore : IGroupStore
             overwrite: false,
             cancellationToken).ConfigureAwait(false);
         _testHooks?.BeforeBackupVerification?.Invoke(backupPath);
-        await VerifyBackupAsync(
+        await using var backupLease = await OpenVerifiedBackupLeaseAsync(
             backupPath,
             originalBytes,
             cancellationToken).ConfigureAwait(false);
@@ -389,7 +393,8 @@ public sealed class JsonGroupStore : IGroupStore
             new ResetCommitContext(
                 originalBytes,
                 backupPath,
-                expectedFingerprint)).ConfigureAwait(false);
+                expectedFingerprint,
+                backupLease)).ConfigureAwait(false);
         return backupPath;
     }
 
@@ -488,8 +493,7 @@ public sealed class JsonGroupStore : IGroupStore
                 cancellationToken).ConfigureAwait(false);
 
             _testHooks?.BeforeFinalBackupVerification?.Invoke(resetCommit.BackupPath);
-            await VerifyBackupAsync(
-                resetCommit.BackupPath,
+            await resetCommit.BackupLease.VerifyAsync(
                 resetCommit.ExpectedSourceBytes,
                 cancellationToken).ConfigureAwait(false);
 
@@ -528,7 +532,8 @@ public sealed class JsonGroupStore : IGroupStore
                         resetCommit.ExpectedSourceBytes,
                         resetCommit.BackupPath,
                         _resetJournalPath,
-                        CancellationToken.None).ConfigureAwait(false);
+                        CancellationToken.None,
+                        backupLease: resetCommit.BackupLease).ConfigureAwait(false);
                 }
                 catch (ConfigurationSourceChangedException)
                 {
@@ -660,6 +665,10 @@ public sealed class JsonGroupStore : IGroupStore
                     $"Interrupted reset recovery backup '{backupPath}' does not match the source fingerprint recorded in '{_resetJournalPath}'.");
             }
 
+            await VerifyBackupAsync(
+                backupPath,
+                backupBytes,
+                cancellationToken).ConfigureAwait(false);
             await RestoreAfterFailedDisplacementAsync(
                 backupBytes,
                 backupPath,
@@ -719,7 +728,8 @@ public sealed class JsonGroupStore : IGroupStore
         string backupPath,
         string journalPath,
         CancellationToken cancellationToken,
-        bool tolerateJournalCleanupFailure = false)
+        bool tolerateJournalCleanupFailure = false,
+        VerifiedBackupLease? backupLease = null)
     {
         if (Directory.Exists(_settingsPath))
         {
@@ -776,18 +786,28 @@ public sealed class JsonGroupStore : IGroupStore
         }
 
         byte[] backupBytes;
-        try
+        if (backupLease is not null)
         {
-            backupBytes = await File.ReadAllBytesAsync(
-                backupPath,
+            await backupLease.VerifyAsync(
+                expectedBytes,
                 cancellationToken).ConfigureAwait(false);
+            backupBytes = expectedBytes;
         }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
+        else
         {
-            throw new IOException(
-                $"The recovery backup '{backupPath}' could not be read after reset displacement failed.",
-                exception);
+            try
+            {
+                backupBytes = await File.ReadAllBytesAsync(
+                    backupPath,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException(
+                    $"The recovery backup '{backupPath}' could not be read after reset displacement failed.",
+                    exception);
+            }
         }
 
         if (backupBytes.LongLength != expectedBytes.LongLength
@@ -1036,6 +1056,17 @@ public sealed class JsonGroupStore : IGroupStore
         byte[] expectedBytes,
         CancellationToken cancellationToken)
     {
+        await using var lease = await OpenVerifiedBackupLeaseAsync(
+            backupPath,
+            expectedBytes,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<VerifiedBackupLease> OpenVerifiedBackupLeaseAsync(
+        string backupPath,
+        byte[] expectedBytes,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
         FileStream stream;
@@ -1057,16 +1088,52 @@ public sealed class JsonGroupStore : IGroupStore
                 exception);
         }
 
-        await using (stream)
+        var lease = new VerifiedBackupLease(stream);
+        try
         {
-            if (stream.Length != expectedBytes.LongLength)
+            if (!OperatingSystem.IsWindows())
+            {
+                // Unix emulates non-None FileShare values as shared locks.
+                // Upgrade the held handle so delete-sharing writers still conflict.
+                if (Flock(stream.SafeFileHandle, UnixFileLockExclusive | UnixFileLockNonBlocking) != 0)
+                {
+                    throw new IOException(
+                        "The configuration backup could not be exclusively locked for verification.",
+                        Marshal.GetLastPInvokeError());
+                }
+            }
+
+            await lease.VerifyAsync(
+                expectedBytes,
+                cancellationToken).ConfigureAwait(false);
+            return lease;
+        }
+        catch
+        {
+            await lease.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private sealed class VerifiedBackupLease(FileStream stream) : IAsyncDisposable
+    {
+        private readonly FileStream _stream = stream;
+
+        public async Task VerifyAsync(
+            byte[] expectedBytes,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _stream.Position = 0;
+
+            if (_stream.Length != expectedBytes.LongLength)
             {
                 throw new IOException(
-                    $"The configuration backup length does not match the source ({stream.Length} != {expectedBytes.LongLength}).");
+                    $"The configuration backup length does not match the source ({_stream.Length} != {expectedBytes.LongLength}).");
             }
 
             var backupHash = await SHA256.HashDataAsync(
-                stream,
+                _stream,
                 cancellationToken).ConfigureAwait(false);
             var expectedHash = SHA256.HashData(expectedBytes);
             if (!CryptographicOperations.FixedTimeEquals(backupHash, expectedHash))
@@ -1075,7 +1142,12 @@ public sealed class JsonGroupStore : IGroupStore
                     "The configuration backup SHA-256 does not match the source.");
             }
         }
+
+        public ValueTask DisposeAsync() => _stream.DisposeAsync();
     }
+
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    private static extern int Flock(SafeFileHandle fileHandle, int operation);
 
     private static async Task VerifyDisplacedSourceAsync(
         string displacedPath,
@@ -1209,5 +1281,6 @@ public sealed class JsonGroupStore : IGroupStore
     private sealed record ResetCommitContext(
         byte[] ExpectedSourceBytes,
         string BackupPath,
-        ConfigurationSourceFingerprint SourceFingerprint);
+        ConfigurationSourceFingerprint SourceFingerprint,
+        VerifiedBackupLease BackupLease);
 }
