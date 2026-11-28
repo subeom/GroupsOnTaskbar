@@ -53,7 +53,8 @@ public sealed record ManagerCommandResult(
 public sealed record ManagerStateActionViewModel(
     ManagerStateAction Action,
     string Label,
-    string AutomationId);
+    string AutomationId,
+    bool IsEnabled = true);
 
 public sealed class ManagerStateMessage
 {
@@ -278,6 +279,11 @@ public sealed class ManagerViewModel : ObservableObject
 
     public bool CanSave => CanEditSettings;
 
+    public bool CanPreviewFan =>
+        CanEditSettings
+        && SelectedGroup is not null
+        && !HasPendingChanges;
+
     public bool HasCommittedSave
     {
         get => _hasCommittedSave;
@@ -309,6 +315,9 @@ public sealed class ManagerViewModel : ObservableObject
     public EntryShortcutSyncResult[] LastEntryShortcutSyncResults { get; private set; } = [];
 
     public LauncherConfiguration? LastSavedConfiguration { get; private set; }
+
+    public LauncherConfiguration CommittedSnapshot =>
+        _session.CommittedSnapshot;
 
     public ManagerState State => ResolveState();
 
@@ -999,6 +1008,8 @@ public sealed class ManagerViewModel : ObservableObject
         OnPropertyChanged(nameof(CanEditSettings));
         OnPropertyChanged(nameof(CanSelectItems));
         OnPropertyChanged(nameof(CanSave));
+        OnPropertyChanged(nameof(CanPreviewFan));
+        OnPropertyChanged(nameof(StateViewModel));
         RaiseGroupCommandStateChanged();
         RaiseShortcutCommandStateChanged();
     }
@@ -1008,6 +1019,8 @@ public sealed class ManagerViewModel : ObservableObject
         OnPropertyChanged(nameof(HasPendingChanges));
         OnPropertyChanged(nameof(CancelButtonText));
         OnPropertyChanged(nameof(CanDiscardChanges));
+        OnPropertyChanged(nameof(CanPreviewFan));
+        OnPropertyChanged(nameof(StateViewModel));
     }
 
     private void RaiseGroupCommandStateChanged()
@@ -1048,6 +1061,7 @@ public sealed class ManagerViewModel : ObservableObject
         OnPropertyChanged(nameof(CanEditSettings));
         OnPropertyChanged(nameof(CanSelectItems));
         OnPropertyChanged(nameof(CanSave));
+        OnPropertyChanged(nameof(CanPreviewFan));
         RaiseGroupCommandStateChanged();
         RaiseShortcutCommandStateChanged();
     }
@@ -1143,7 +1157,8 @@ public sealed class ManagerViewModel : ObservableObject
                         new(
                             ManagerStateAction.PreviewFan,
                             "Preview fan",
-                            "ManagerPreviewFanButton")
+                            "ManagerPreviewFanButton",
+                            CanPreviewFan)
                     ]),
                 ManagerState.MissingTarget => new(
                     "Target unavailable",

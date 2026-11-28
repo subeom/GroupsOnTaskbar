@@ -138,6 +138,90 @@ public sealed class ManagerUiContractTests
             StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Manager_preview_requires_saved_configuration_in_ui_and_handler()
+    {
+        var xaml = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ManagerWindow.xaml"));
+        var windowSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ManagerWindow.xaml.cs"));
+        var viewModelSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ViewModels",
+            "ManagerViewModel.cs"));
+
+        Assert.Contains(
+            "AutomationProperties.AutomationId=\"ManagerPreviewFanToolbarButton\"",
+            xaml,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "IsEnabled=\"{x:Bind ViewModel.CanPreviewFan, Mode=OneWay}\"",
+            xaml,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "IsEnabled=\"{x:Bind IsEnabled}\"",
+            xaml,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            """
+            public bool CanPreviewFan =>
+                    CanEditSettings
+                    && SelectedGroup is not null
+                    && !HasPendingChanges;
+            """,
+            viewModelSource,
+            StringComparison.Ordinal);
+
+        var previewMethod = GetMethodSource(
+            windowSource,
+            "private async Task<ManagerCommandResult> PreviewFanAsync");
+        var guard = previewMethod.IndexOf(
+            "if (!ViewModel.CanPreviewFan)",
+            StringComparison.Ordinal);
+        var handler = previewMethod.IndexOf(
+            "await PreviewFanHandlerAsync(group.Id)",
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Save changes before previewing the fan.",
+            previewMethod,
+            StringComparison.Ordinal);
+        Assert.True(guard >= 0 && handler > guard);
+    }
+
+    [Fact]
+    public void Manager_save_lock_covers_save_and_apply_callback()
+    {
+        var source = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ManagerWindow.xaml.cs"));
+        var method = GetMethodSource(
+            source,
+            "private async Task<ManagerCommandResult> SaveManagerAsync");
+        var lockStart = method.IndexOf(
+            "ViewModel.IsApplyingSavedConfiguration = true;",
+            StringComparison.Ordinal);
+        var save = method.IndexOf(
+            "await ViewModel.SaveCommandAsync()",
+            StringComparison.Ordinal);
+        var apply = method.IndexOf(
+            "await saveCompleted(",
+            StringComparison.Ordinal);
+        var unlock = method.IndexOf(
+            "ViewModel.IsApplyingSavedConfiguration = false;",
+            StringComparison.Ordinal);
+
+        Assert.True(lockStart >= 0);
+        Assert.True(save > lockStart);
+        Assert.True(apply > save);
+        Assert.True(unlock > apply);
+    }
+
     private static string GetMethodSource(string source, string signature)
     {
         var start = source.IndexOf(signature, StringComparison.Ordinal);

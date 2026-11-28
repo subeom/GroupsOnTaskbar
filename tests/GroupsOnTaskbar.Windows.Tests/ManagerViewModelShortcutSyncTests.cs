@@ -674,6 +674,49 @@ public sealed class ManagerViewModelShortcutSyncTests
     }
 
     [Fact]
+    public async Task CanPreviewFan_RequiresPersistedConfiguration()
+    {
+        var previous = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "Work", 0, [])]);
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(
+                previous,
+                new RecordingGroupStore(previous),
+                _ => true));
+        var changedProperties = new List<string>();
+        viewModel.PropertyChanged += (_, args) =>
+            changedProperties.Add(args.PropertyName!);
+
+        Assert.True(viewModel.CanPreviewFan);
+        Assert.True(
+            Assert.Single(viewModel.StateMessage.Actions).IsEnabled);
+
+        viewModel.GroupNameInput = "Pending";
+        Assert.True(viewModel.ApplyGroupName().Success);
+
+        Assert.True(viewModel.HasPendingChanges);
+        Assert.False(viewModel.CanPreviewFan);
+        Assert.False(
+            Assert.Single(viewModel.StateMessage.Actions).IsEnabled);
+        Assert.Contains(
+            nameof(ManagerViewModel.CanPreviewFan),
+            changedProperties);
+
+        changedProperties.Clear();
+        var saved = await viewModel.SaveAsync();
+
+        Assert.False(viewModel.HasPendingChanges);
+        Assert.True(viewModel.CanPreviewFan);
+        Assert.Equal(saved, viewModel.CommittedSnapshot);
+        Assert.Contains(
+            nameof(ManagerViewModel.CanPreviewFan),
+            changedProperties);
+        Assert.True(
+            Assert.Single(viewModel.StateMessage.Actions).IsEnabled);
+    }
+
+    [Fact]
     public void EditCommands_ReturnManagerCommandResults()
     {
         var viewModel = new ManagerViewModel(

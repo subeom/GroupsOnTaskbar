@@ -940,7 +940,7 @@ function Stop-TrackedManagerProcesses {
                 Stop-Manager -Process $trackedProcess
             }
             else {
-                $null = $gateProcessIds.Remove($processId)
+                $stopErrors += "Tracked process $processId is still alive as '$($trackedProcess.ProcessName)'."
                 $trackedProcess.Dispose()
             }
         }
@@ -949,8 +949,45 @@ function Stop-TrackedManagerProcesses {
         }
     }
 
+    $aliveProcessIds = @()
+    foreach ($processId in @($gateProcessIds)) {
+        $trackedProcess = Get-Process `
+            -Id $processId `
+            -ErrorAction SilentlyContinue
+        if ($null -ne $trackedProcess) {
+            $aliveProcessIds += [int]$trackedProcess.Id
+            $trackedProcess.Dispose()
+        }
+        else {
+            $null = $gateProcessIds.Remove($processId)
+        }
+    }
+
+    if ($aliveProcessIds.Count -gt 0) {
+        $stopErrors += "Tracked Manager processes are still alive: $($aliveProcessIds -join ', ')"
+    }
+
     if ($stopErrors.Count -gt 0) {
         throw ($stopErrors -join "; ")
+    }
+}
+
+function StopManagerProcessesOrThrow {
+    Stop-TrackedManagerProcesses
+
+    $aliveProcessIds = @()
+    foreach ($processId in @($gateProcessIds)) {
+        $trackedProcess = Get-Process `
+            -Id $processId `
+            -ErrorAction SilentlyContinue
+        if ($null -ne $trackedProcess) {
+            $aliveProcessIds += [int]$trackedProcess.Id
+            $trackedProcess.Dispose()
+        }
+    }
+
+    if ($aliveProcessIds.Count -gt 0) {
+        throw "Tracked Manager processes are still alive: $($aliveProcessIds -join ', ')"
     }
 }
 
@@ -1242,45 +1279,55 @@ try {
     $managerUiGateSucceeded = $true
 }
 finally {
+    $cleanupSafe = $false
     $cleanupErrors = @()
     try {
-        Stop-TrackedManagerProcesses
+        StopManagerProcessesOrThrow
+        $cleanupSafe = $true
     }
     catch {
-        $cleanupErrors += $_
+        Write-Warning "Manager UIA cleanup stopped because tracked processes are still alive."
+        Write-Warning "Manager UIA backup root: $managerUiBackupRoot"
+        foreach ($movedPath in $movedManagerUiPaths) {
+            Write-Warning "Manager UIA backup: $($movedPath.OriginalPath) -> $($movedPath.BackupPath)"
+        }
+
+        throw
     }
 
-    if ($managerUiStateSaved) {
+    if ($cleanupSafe) {
+        if ($managerUiStateSaved) {
+            try {
+                Remove-ManagerUiTestState
+            }
+            catch {
+                $cleanupErrors += $_
+            }
+        }
+
         try {
-            Remove-ManagerUiTestState
+            Restore-ManagerUiExternalState
         }
         catch {
             $cleanupErrors += $_
         }
-    }
 
-    try {
-        Restore-ManagerUiExternalState
-    }
-    catch {
-        $cleanupErrors += $_
-    }
-
-    if ($managerUiStateSaved) {
-        try {
-            Remove-NewEmptyManagerUiParents
+        if ($managerUiStateSaved) {
+            try {
+                Remove-NewEmptyManagerUiParents
+            }
+            catch {
+                $cleanupErrors += $_
+            }
         }
-        catch {
-            $cleanupErrors += $_
-        }
-    }
 
-    if ($cleanupErrors.Count -eq 0
-        -and (Test-Path -LiteralPath $managerUiGateRoot)) {
-        Remove-Item `
-            -LiteralPath $managerUiGateRoot `
-            -Recurse `
-            -Force
+        if ($cleanupErrors.Count -eq 0
+            -and (Test-Path -LiteralPath $managerUiGateRoot)) {
+            Remove-Item `
+                -LiteralPath $managerUiGateRoot `
+                -Recurse `
+                -Force
+        }
     }
 
     if ($cleanupErrors.Count -gt 0) {

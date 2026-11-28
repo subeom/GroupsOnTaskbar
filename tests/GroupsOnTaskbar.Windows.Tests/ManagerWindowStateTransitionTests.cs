@@ -43,7 +43,10 @@ public sealed class ManagerWindowStateTransitionTests
             ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
                 previousState,
                 incomingState,
-                currentConfiguration));
+                currentConfiguration,
+                currentConfiguration,
+                hasPendingChanges: false,
+                isInteractionLocked: false));
     }
 
     [Theory]
@@ -80,6 +83,99 @@ public sealed class ManagerWindowStateTransitionTests
                 currentConfiguration));
     }
 
+    [Fact]
+    public void Clean_normal_state_rebuilds_for_different_current_configuration()
+    {
+        var committedConfiguration = LauncherConfiguration.Empty;
+        var currentConfiguration = CreateDifferentConfiguration();
+
+        Assert.True(
+            ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
+                ManagerState.SelectedGroup,
+                CreateLoadState(
+                    ConfigurationLoadKind.Loaded,
+                    currentConfiguration),
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: false,
+                isInteractionLocked: false));
+    }
+
+    [Fact]
+    public void Normal_state_is_preserved_for_same_current_configuration()
+    {
+        var configuration = CreateDifferentConfiguration();
+
+        Assert.False(
+            ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
+                ManagerState.SelectedGroup,
+                CreateLoadState(
+                    ConfigurationLoadKind.Loaded,
+                    configuration),
+                configuration,
+                configuration,
+                hasPendingChanges: false,
+                isInteractionLocked: false));
+    }
+
+    [Fact]
+    public void Pending_stale_state_reports_conflict_without_rebuild()
+    {
+        var committedConfiguration = LauncherConfiguration.Empty;
+        var currentConfiguration = CreateDifferentConfiguration();
+        var incomingState = CreateLoadState(
+            ConfigurationLoadKind.Loaded,
+            currentConfiguration);
+
+        Assert.False(
+            ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
+                ManagerState.SelectedGroup,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+        Assert.True(
+            ManagerWindowStateTransition.ShouldReportConfigurationConflict(
+                ManagerState.SelectedGroup,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+        Assert.StartsWith(
+            "Configuration changed elsewhere.",
+            ManagerWindowStateTransition.ConfigurationConflictMessage,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Interaction_locked_state_defers_stale_rebuild()
+    {
+        var committedConfiguration = LauncherConfiguration.Empty;
+        var currentConfiguration = CreateDifferentConfiguration();
+        var incomingState = CreateLoadState(
+            ConfigurationLoadKind.Loaded,
+            currentConfiguration);
+
+        Assert.False(
+            ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
+                ManagerState.SelectedGroup,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: false,
+                isInteractionLocked: true));
+        Assert.False(
+            ManagerWindowStateTransition.ShouldReportConfigurationConflict(
+                ManagerState.SelectedGroup,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: true,
+                isInteractionLocked: true));
+    }
+
     [Theory]
     [InlineData(ConfigurationLoadKind.Corrupt)]
     [InlineData(ConfigurationLoadKind.Unreadable)]
@@ -107,4 +203,15 @@ public sealed class ManagerWindowStateTransitionTests
                     : null,
             @"C:\TaskbarGroups\settings-v1.json",
             []);
+
+    private static LauncherConfiguration CreateDifferentConfiguration()
+        => new(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(
+                    Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+                    "External",
+                    0,
+                    [])
+            ]);
 }

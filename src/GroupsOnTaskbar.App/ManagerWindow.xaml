@@ -83,6 +83,7 @@
                                         AutomationProperties.Name="{x:Bind Label}"
                                         Click="OnStateActionButtonClick"
                                         Content="{x:Bind Label}"
+                                        IsEnabled="{x:Bind IsEnabled}"
                                         Tag="{x:Bind Action}" />
                                 </DataTemplate>
                             </controls:ItemsRepeater.ItemTemplate>
@@ -395,7 +396,7 @@
                                 AutomationProperties.Name="Preview group fan"
                                 Click="OnPreviewFanButtonClick"
                                 Content="Preview fan"
-                                IsEnabled="{x:Bind ViewModel.CanEditSettings, Mode=OneWay}" />
+                                IsEnabled="{x:Bind ViewModel.CanPreviewFan, Mode=OneWay}" />
                             <Button
                                 AutomationProperties.AutomationId="ManagerRepairEntryToolbarButton"
                                 AutomationProperties.Name="Repair Start entries"

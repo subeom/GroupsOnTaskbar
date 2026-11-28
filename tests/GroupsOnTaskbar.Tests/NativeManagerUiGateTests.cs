@@ -110,7 +110,10 @@ public sealed class NativeManagerUiGateTests
                 "settings-v1.pre-reset-*.json",
                 ".settings-v1.json.*.tmp",
                 ".entry-shortcut-deletions.json.*.tmp",
-                "Remove-NewEmptyManagerUiParents"
+                "Remove-NewEmptyManagerUiParents",
+                "function StopManagerProcessesOrThrow",
+                "Tracked Manager processes are still alive",
+                "Manager UIA backup root: $managerUiBackupRoot"
             ],
             contract => Assert.Contains(
                 contract,
@@ -122,7 +125,10 @@ public sealed class NativeManagerUiGateTests
                 "finally {",
                 StringComparison.Ordinal)..];
         var stop = cleanup.IndexOf(
-            "Stop-TrackedManagerProcesses",
+            "StopManagerProcessesOrThrow",
+            StringComparison.Ordinal);
+        var safe = cleanup.IndexOf(
+            "if ($cleanupSafe)",
             StringComparison.Ordinal);
         var remove = cleanup.IndexOf(
             "Remove-ManagerUiTestState",
@@ -130,7 +136,19 @@ public sealed class NativeManagerUiGateTests
         var restore = cleanup.IndexOf(
             "Restore-ManagerUiExternalState",
             StringComparison.Ordinal);
-        Assert.True(stop >= 0 && remove > stop && restore > remove);
+        Assert.True(
+            stop >= 0
+            && safe > stop
+            && remove > safe
+            && restore > remove);
+        Assert.DoesNotContain(
+            "Remove-ManagerUiTestState",
+            cleanup[..safe],
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "Restore-ManagerUiExternalState",
+            cleanup[..safe],
+            StringComparison.Ordinal);
     }
 
     [Fact]

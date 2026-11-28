@@ -55,6 +55,18 @@ public sealed class ManagerStateSourceContractTests
             < existingWindowBranch.IndexOf(
                 "existingWindow.Activate();",
                 StringComparison.Ordinal));
+        Assert.Contains(
+            "ShouldReportConfigurationConflict(",
+            existingWindowBranch,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "ConfigurationConflictMessage",
+            existingWindowBranch,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "existingWindow.ViewModel",
+            existingWindowBranch,
+            StringComparison.Ordinal);
 
         var transitionSource = File.ReadAllText(
             RepositoryPathLocator.Get(

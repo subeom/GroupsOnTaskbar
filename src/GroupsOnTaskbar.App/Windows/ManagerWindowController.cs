@@ -86,7 +86,8 @@ public sealed class ManagerWindowController
                     && ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
                         existingWindow.ViewModel.State,
                         startupLoadState,
-                        currentConfiguration);
+                        currentConfiguration,
+                        existingWindow.ViewModel);
                 if (shouldRebuild)
                 {
                     existingWindow.Close();
@@ -97,10 +98,25 @@ public sealed class ManagerWindowController
                 }
                 else
                 {
+                    var effectiveRuntimeUnavailableMessage =
+                        runtimeUnavailableMessage;
+                    if (effectiveRuntimeUnavailableMessage is null
+                        && ManagerWindowStateTransition
+                            .ShouldReportConfigurationConflict(
+                                existingWindow.ViewModel.State,
+                                startupLoadState,
+                                currentConfiguration,
+                                existingWindow.ViewModel))
+                    {
+                        effectiveRuntimeUnavailableMessage =
+                            ManagerWindowStateTransition
+                                .ConfigurationConflictMessage;
+                    }
+
                     SetManagerState(
                         existingWindow.ViewModel,
                         startupLoadState,
-                        runtimeUnavailableMessage);
+                        effectiveRuntimeUnavailableMessage);
                     existingWindow.Activate();
                     return;
                 }

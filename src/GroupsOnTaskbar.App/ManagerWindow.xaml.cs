@@ -393,37 +393,41 @@ public sealed partial class ManagerWindow : Window
 
     private async Task<ManagerCommandResult> SaveManagerAsync()
     {
-        var result = await ViewModel.SaveCommandAsync();
-        if (!result.Success
-            || ViewModel.LastSavedConfiguration is not { } savedConfiguration)
-        {
-            return result;
-        }
-
         ViewModel.IsApplyingSavedConfiguration = true;
         try
         {
-            var saveCompleted = SaveCompletedAsync;
-            if (saveCompleted is not null)
+            var result = await ViewModel.SaveCommandAsync();
+            if (!result.Success
+                || ViewModel.LastSavedConfiguration
+                    is not { } savedConfiguration)
             {
-                await saveCompleted(
-                    new ManagerSavedEventArgs(savedConfiguration));
+                return result;
             }
-        }
-        catch (Exception exception)
-        {
-            ViewModel.SetErrorMessage(
-                "Settings were saved, but the Manager could not apply them to the running app.");
-            return ManagerCommandResult.Failed(
-                "Settings were saved, but the running app could not apply them.",
-                exception);
+
+            try
+            {
+                var saveCompleted = SaveCompletedAsync;
+                if (saveCompleted is not null)
+                {
+                    await saveCompleted(
+                        new ManagerSavedEventArgs(savedConfiguration));
+                }
+            }
+            catch (Exception exception)
+            {
+                ViewModel.SetErrorMessage(
+                    "Settings were saved, but the Manager could not apply them to the running app.");
+                return ManagerCommandResult.Failed(
+                    "Settings were saved, but the running app could not apply them.",
+                    exception);
+            }
+
+            return result;
         }
         finally
         {
             ViewModel.IsApplyingSavedConfiguration = false;
         }
-
-        return result;
     }
 
     internal void RequestCloseAfterSave()
@@ -433,6 +437,12 @@ public sealed partial class ManagerWindow : Window
 
     private async Task<ManagerCommandResult> PreviewFanAsync()
     {
+        if (!ViewModel.CanPreviewFan)
+        {
+            return ManagerCommandResult.Failed(
+                "Save changes before previewing the fan.");
+        }
+
         if (ViewModel.SelectedGroup is not { } group)
         {
             return ManagerCommandResult.Failed(
