@@ -112,12 +112,40 @@ public static class NativeMethods
     [DllImport("ole32.dll", PreserveSig = true)]
     private static extern int PropVariantClear(ref PROPVARIANT value);
 
+    [DllImport(
+        "gdi32.dll",
+        EntryPoint = "GetObjectW",
+        ExactSpelling = true,
+        SetLastError = true)]
+    internal static extern int GetObjectW(
+        IntPtr objectHandle,
+        int bufferSize,
+        out BITMAP bitmap);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
     {
         public int X;
 
         public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BITMAP
+    {
+        public int bmType;
+
+        public int bmWidth;
+
+        public int bmHeight;
+
+        public int bmWidthBytes;
+
+        public ushort bmPlanes;
+
+        public ushort bmBitsPixel;
+
+        public IntPtr bmBits;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]

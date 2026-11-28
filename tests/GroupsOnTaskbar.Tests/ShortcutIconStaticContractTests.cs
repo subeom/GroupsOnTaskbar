@@ -75,6 +75,10 @@ public sealed class ShortcutIconStaticContractTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
+            "\"shell-image-v6\"",
+            source,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
             "\"shell-image-v5\"",
             source,
             StringComparison.Ordinal);
@@ -175,6 +179,54 @@ public sealed class ShortcutIconStaticContractTests
         Assert.Contains(
             "Length?.ToString",
             source,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Shell_bitmap_read_uses_object_dimensions_and_complete_scanlines()
+    {
+        var shortcutIconSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "ShortcutIconService.cs"));
+        var nativeMethodsSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Interop",
+            "NativeMethods.cs"));
+
+        Assert.Contains(
+            "NativeMethods.GetObjectW",
+            shortcutIconSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "copied != scanLineCount",
+            shortcutIconSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "info.Header.ImageSize != pixelBufferLength",
+            shortcutIconSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "nativeBitmap.bmWidthBytes != stride",
+            shortcutIconSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "NormalizeShellBitmap(",
+            shortcutIconSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "IconImageWriter.ResizeRgba",
+            shortcutIconSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "internal struct BITMAP",
+            nativeMethodsSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "GetObjectW(",
+            nativeMethodsSource,
             StringComparison.Ordinal);
     }
 }

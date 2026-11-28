@@ -18,10 +18,15 @@ public sealed class ShortcutIconService(
     IAppLogger logger) : IShortcutIconProvider
 {
     private const int IconSize = 48;
+    private const int MaximumShellBitmapDimension = 4096;
+    private const int MaximumShellBitmapPixels = 16_000_000;
+    private const ushort ShellBitmapPlanes = 1;
+    private const ushort ShellBitmapBitsPerPixel = 32;
+    private const uint BiRgb = 0;
     private const uint DibRgbColors = 0;
     private const uint DiNormal = 0x0003;
     private const uint SlgpRawPath = 0x4;
-    private const string ExtractionSourceVersion = "shell-image-v5";
+    private const string ExtractionSourceVersion = "shell-image-v6";
     private readonly string _iconCacheFolderPath =
         Path.Combine(localFolderPath, "IconCache");
     private readonly IAppLogger _logger =
@@ -635,9 +640,16 @@ public sealed class ShortcutIconService(
                     SIIGBF.ResizeToFit | SIIGBF.IconOnly,
                     out bitmap),
                 "Extracting the Windows Shell image");
-            return bitmap == IntPtr.Zero
-                ? null
-                : ReadBitmapToRgba(bitmap, iconSize);
+            if (bitmap == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            var shellBitmap = ReadBitmapToRgba(bitmap);
+            return NormalizeShellBitmap(
+                shellBitmap.RgbaPixels,
+                shellBitmap.Width,
+                shellBitmap.Height);
         }
         finally
         {
@@ -650,8 +662,45 @@ public sealed class ShortcutIconService(
         }
     }
 
-    private static byte[] ReadBitmapToRgba(IntPtr bitmap, int size)
+    private static ShellBitmapPixels ReadBitmapToRgba(IntPtr bitmap)
     {
+        var nativeBitmapSize = Marshal.SizeOf<NativeMethods.BITMAP>();
+        var copiedBitmapBytes = NativeMethods.GetObjectW(
+            bitmap,
+            nativeBitmapSize,
+            out var nativeBitmap);
+        if (copiedBitmapBytes == 0)
+        {
+            throw new Win32Exception(
+                Marshal.GetLastWin32Error(),
+                "The Windows Shell bitmap dimensions were unavailable.");
+        }
+
+        if (copiedBitmapBytes != nativeBitmapSize)
+        {
+            throw new InvalidOperationException(
+                "The Windows Shell bitmap metadata was incomplete.");
+        }
+
+        ValidateShellBitmapDimensions(
+            nativeBitmap.bmWidth,
+            nativeBitmap.bmHeight);
+        if (nativeBitmap.bmPlanes != ShellBitmapPlanes
+            || nativeBitmap.bmBitsPixel != ShellBitmapBitsPerPixel)
+        {
+            throw new InvalidOperationException(
+                "The Windows Shell bitmap must be a 32-bit single-plane image.");
+        }
+
+        var stride = CalculateBitmapStride(
+            nativeBitmap.bmWidth,
+            nativeBitmap.bmBitsPixel);
+        if (nativeBitmap.bmWidthBytes != stride)
+        {
+            throw new InvalidOperationException(
+                "The Windows Shell bitmap stride did not match its dimensions.");
+        }
+
         var dc = GetDC(IntPtr.Zero);
         if (dc == IntPtr.Zero)
         {
@@ -662,24 +711,51 @@ public sealed class ShortcutIconService(
 
         try
         {
-            var info = CreateBitmapInfo(size, size);
-            var pixels = new byte[size * size * 4];
+            var width = nativeBitmap.bmWidth;
+            var height = nativeBitmap.bmHeight;
+            var info = CreateBitmapInfo(width, height);
+            var pixelBufferLength = checked(stride * height);
+            if (info.Header.Width != width
+                || Math.Abs((long)info.Header.Height) != height
+                || info.Header.Planes != ShellBitmapPlanes
+                || info.Header.BitCount != ShellBitmapBitsPerPixel
+                || info.Header.Compression != BiRgb
+                || info.Header.ImageSize != pixelBufferLength)
+            {
+                throw new InvalidOperationException(
+                    "The Windows Shell bitmap request was invalid.");
+            }
+
+            var pixels = new byte[pixelBufferLength];
+            var scanLineCount = checked(
+                (int)Math.Abs((long)info.Header.Height));
             var copied = GetDIBits(
                 dc,
                 bitmap,
                 0,
-                checked((uint)size),
+                checked((uint)scanLineCount),
                 pixels,
                 ref info,
                 DibRgbColors);
-            if (copied == 0)
+            if (copied != scanLineCount)
             {
-                throw new Win32Exception(
-                    Marshal.GetLastWin32Error(),
-                    "The Windows Shell bitmap could not be read.");
+                throw new InvalidOperationException(
+                    $"The Windows Shell bitmap copied {copied} of "
+                    + $"{scanLineCount} scanlines.");
             }
 
-            return ConvertBgraToRgba(pixels);
+            if (info.Header.ImageSize != pixelBufferLength
+                || checked((long)copied * stride) != pixels.Length)
+            {
+                throw new InvalidOperationException(
+                    "The Windows Shell bitmap copied an incomplete pixel "
+                    + "buffer.");
+            }
+
+            return new ShellBitmapPixels(
+                ConvertBgraToRgba(pixels),
+                width,
+                height);
         }
         finally
         {
@@ -789,6 +865,31 @@ public sealed class ShortcutIconService(
         }
 
         return rgba;
+    }
+
+    internal static byte[] NormalizeShellBitmap(
+        byte[] rgbaPixels,
+        int width,
+        int height)
+    {
+        ArgumentNullException.ThrowIfNull(rgbaPixels);
+        ValidateShellBitmapDimensions(width, height);
+        var expectedLength = checked((int)((long)width * height * 4));
+        if (rgbaPixels.Length != expectedLength)
+        {
+            throw new ArgumentException(
+                "The RGBA buffer length does not match the bitmap dimensions.",
+                nameof(rgbaPixels));
+        }
+
+        return width == IconSize && height == IconSize
+            ? rgbaPixels
+            : IconImageWriter.ResizeRgba(
+                rgbaPixels,
+                width,
+                height,
+                IconSize,
+                IconSize);
     }
 
     private static byte[] ConvertDecodedBgraToRgba(byte[] bgraPixels)
@@ -1153,11 +1254,44 @@ public sealed class ShortcutIconService(
                 Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
                 Width = width,
                 Height = -height,
-                Planes = 1,
-                BitCount = 32,
-                Compression = 0
+                Planes = ShellBitmapPlanes,
+                BitCount = ShellBitmapBitsPerPixel,
+                Compression = BiRgb,
+                ImageSize = checked((uint)(
+                    CalculateBitmapStride(width, ShellBitmapBitsPerPixel)
+                    * (long)height))
             }
         };
+
+    private static int CalculateBitmapStride(
+        int width,
+        ushort bitsPerPixel)
+    {
+        var stride = (((long)width * bitsPerPixel) + 31) / 32 * 4;
+        return checked((int)stride);
+    }
+
+    private static void ValidateShellBitmapDimensions(int width, int height)
+    {
+        if (width <= 0
+            || width > MaximumShellBitmapDimension
+            || height <= 0
+            || height > MaximumShellBitmapDimension)
+        {
+            throw new ArgumentOutOfRangeException(
+                width <= 0 || width > MaximumShellBitmapDimension
+                    ? nameof(width)
+                    : nameof(height),
+                "Shell bitmap dimensions must be between 1 and 4096 pixels.");
+        }
+
+        if ((long)width * height > MaximumShellBitmapPixels)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(height),
+                "The Shell bitmap exceeds the 16 million pixel limit.");
+        }
+    }
 
     [DllImport(
         "shell32.dll",
@@ -1313,6 +1447,11 @@ public sealed class ShortcutIconService(
 
         public uint ImportantColors;
     }
+
+    private readonly record struct ShellBitmapPixels(
+        byte[] RgbaPixels,
+        int Width,
+        int Height);
 
     private readonly record struct IconExtractionResult(
         byte[]? Pixels,
