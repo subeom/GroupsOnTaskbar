@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using GroupsOnTaskbar.Core.Launch;
 using GroupsOnTaskbar.Core.Models;
 
@@ -49,11 +50,30 @@ public sealed record GroupIconResult(
     }
 }
 
+public sealed record GroupIconPruneResult(
+    bool IsSuccess,
+    string[] RemovedPaths,
+    Exception? Error,
+    string? SafeMessage);
+
 public interface IGroupIconProvider
 {
     Task<GroupIconResult> GetOrCreateAsync(
         AppGroup group,
         CancellationToken cancellationToken = default);
+
+    Task<GroupIconPruneResult> PruneAsync(
+        IReadOnlyDictionary<Guid, string?> retainedPaths,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(
+            new GroupIconPruneResult(
+                IsSuccess: true,
+                RemovedPaths: [],
+                Error: null,
+                SafeMessage: null));
+    }
 }
 
 public interface IGroupIconService : IGroupIconProvider
@@ -72,6 +92,13 @@ public sealed class GroupIconService : IGroupIconService
 {
     private const int CanvasSize = 256;
     private const int SlotSize = 92;
+    private const string PruneFailureMessage =
+        "Generated group icon artifacts could not be fully removed. "
+        + "Current Start shortcuts remain valid.";
+    private static readonly Regex GeneratedIconFileNamePattern = new(
+        @"^group-([0-9a-f]{32})-[0-9a-f]{8}\.ico$",
+        RegexOptions.IgnoreCase
+        | RegexOptions.CultureInvariant);
     private readonly IShortcutIconProvider _targetIcons;
     private readonly string _outputRoot;
 
@@ -199,6 +226,139 @@ public sealed class GroupIconService : IGroupIconService
         {
             return GroupIconResult.Failed(exception);
         }
+    }
+
+    public Task<GroupIconPruneResult> PruneAsync(
+        IReadOnlyDictionary<Guid, string?> retainedPaths,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var removedPaths = new List<string>();
+        var errors = new List<Exception>();
+
+        try
+        {
+            if (retainedPaths is null)
+            {
+                throw new ArgumentNullException(nameof(retainedPaths));
+            }
+
+            try
+            {
+                var rootAttributes = File.GetAttributes(_outputRoot);
+                if ((rootAttributes & FileAttributes.Directory) == 0)
+                {
+                    throw new IOException(
+                        "The generated group icon output root is not a directory.");
+                }
+            }
+            catch (Exception exception) when (
+                exception is FileNotFoundException
+                or DirectoryNotFoundException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(
+                    CreatePruneResult(removedPaths, errors));
+            }
+
+            var canonicalRetainedPaths =
+                new Dictionary<Guid, string?>();
+            foreach (var retained in retainedPaths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (retained.Value is null)
+                {
+                    canonicalRetainedPaths[retained.Key] = null;
+                    continue;
+                }
+
+                try
+                {
+                    canonicalRetainedPaths[retained.Key] =
+                        Path.GetFullPath(retained.Value);
+                }
+                catch (Exception exception)
+                {
+                    canonicalRetainedPaths[retained.Key] = null;
+                    errors.Add(exception);
+                }
+            }
+
+            var candidates = Directory
+                .EnumerateFileSystemEntries(
+                    _outputRoot,
+                    "*",
+                    SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray();
+            foreach (var candidate in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var fileName = Path.GetFileName(candidate);
+                var match = GeneratedIconFileNamePattern.Match(fileName);
+                if (!match.Success
+                    || match.Index != 0
+                    || match.Length != fileName.Length
+                    || !Guid.TryParseExact(
+                        match.Groups[1].Value,
+                        "N",
+                        out var groupId))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var attributes = File.GetAttributes(candidate);
+                    if ((attributes & FileAttributes.Directory) != 0)
+                    {
+                        continue;
+                    }
+
+                    var shouldRemove = false;
+                    if (!canonicalRetainedPaths.TryGetValue(
+                            groupId,
+                            out var retainedPath))
+                    {
+                        shouldRemove = true;
+                    }
+                    else if (retainedPath is not null)
+                    {
+                        shouldRemove = !string.Equals(
+                            Path.GetFullPath(candidate),
+                            retainedPath,
+                            StringComparison.OrdinalIgnoreCase);
+                    }
+
+                    if (shouldRemove)
+                    {
+                        File.Delete(candidate);
+                        removedPaths.Add(candidate);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    errors.Add(exception);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            errors.Add(exception);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(CreatePruneResult(
+            removedPaths,
+            errors));
     }
 
     public string GetExpectedPath(
@@ -514,6 +674,25 @@ public sealed class GroupIconService : IGroupIconService
         || exception is InvalidCastException
         || exception is NotSupportedException
         || exception is InvalidOperationException;
+
+    private static GroupIconPruneResult CreatePruneResult(
+        IReadOnlyCollection<string> removedPaths,
+        IReadOnlyList<Exception> errors)
+    {
+        Exception? error = errors.Count switch
+        {
+            0 => null,
+            1 => errors[0],
+            _ => new AggregateException(
+                "One or more generated group icon artifacts could not be removed.",
+                errors)
+        };
+        return new GroupIconPruneResult(
+            error is null,
+            [.. removedPaths],
+            error,
+            error is null ? null : PruneFailureMessage);
+    }
 
     private static byte ClampToByte(double value)
         => (byte)Math.Clamp((int)Math.Round(value), 0, 255);

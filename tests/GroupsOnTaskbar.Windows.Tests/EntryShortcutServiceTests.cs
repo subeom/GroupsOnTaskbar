@@ -599,6 +599,131 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public async Task SaveAndSyncAsync_PrunesGeneratedIconsWithAllActivePaths()
+    {
+        using var files = new TestFiles();
+        var first = CreateGroup(
+            Guid.Parse("11111111-1111-1111-1111-111111111111"),
+            "First");
+        var second = CreateGroup(
+            Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            "Second");
+        var current = Configuration(first, second);
+        var firstIconPath = Path.Combine(
+            files.Root,
+            $"group-{first.Id:N}-11111111.ico");
+        var secondIconPath = Path.Combine(
+            files.Root,
+            $"group-{second.Id:N}-22222222.ico");
+        File.Copy(files.IconPath, firstIconPath);
+        File.Copy(files.IconPath, secondIconPath);
+        var iconPaths = new Dictionary<Guid, string>
+        {
+            [first.Id] = firstIconPath,
+            [second.Id] = secondIconPath
+        };
+        var provider = new FakeGroupIconProvider(
+            group => new GroupIconResult(
+                iconPaths[group.Id],
+                "hash",
+                Unchanged: false));
+        var service = CreateService(
+            files,
+            groupIconProvider: provider);
+
+        var result = await service.SaveAndSyncAsync(
+            LauncherConfiguration.Empty,
+            current,
+            _ => Task.FromResult(current));
+
+        Assert.Equal(current, result.SavedConfiguration);
+        Assert.All(result.SyncResults, item => Assert.True(item.IsSuccess));
+        var retainedPaths = Assert.Single(provider.PruneCalls);
+        Assert.Equal(2, retainedPaths.Count);
+        Assert.Equal(firstIconPath, retainedPaths[first.Id]);
+        Assert.Equal(secondIconPath, retainedPaths[second.Id]);
+        Assert.Empty(
+            ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
+    public async Task SaveAndSyncAsync_ManagerFailureDoesNotPruneIcons()
+    {
+        using var files = new TestFiles();
+        var group = CreateGroup(GroupId, "Work");
+        var managerPath = Path.Combine(
+            files.Root,
+            EntryShortcutPaths.ManagerFileName);
+        Directory.CreateDirectory(managerPath);
+        var provider = new FakeGroupIconProvider(
+            _ => new GroupIconResult(
+                files.IconPath,
+                "hash",
+                Unchanged: false));
+        var service = CreateService(
+            files,
+            groupIconProvider: provider);
+
+        var result = await service.SaveAndSyncAsync(
+            LauncherConfiguration.Empty,
+            Configuration(group),
+            _ => Task.FromResult(Configuration(group)));
+
+        Assert.Contains(
+            result.SyncResults,
+            item => item.Path == managerPath && !item.IsSuccess);
+        Assert.Contains(
+            result.SyncResults,
+            item => item.Path.EndsWith(
+                group.EntryFileName,
+                StringComparison.OrdinalIgnoreCase)
+                && item.IsSuccess);
+        Assert.Empty(provider.PruneCalls);
+    }
+
+    [Fact]
+    public async Task SaveAndSyncAsync_PruneFailureReturnsSavedRepairResult()
+    {
+        using var files = new TestFiles();
+        var group = CreateGroup(GroupId, "Work");
+        var current = Configuration(group);
+        var provider = new FakeGroupIconProvider(
+            _ => new GroupIconResult(
+                files.IconPath,
+                "hash",
+                Unchanged: false),
+            new GroupIconPruneResult(
+                IsSuccess: false,
+                RemovedPaths: [],
+                Error: new IOException(
+                    "simulated generated icon cleanup failure"),
+                SafeMessage:
+                    "Generated group icons could not be cleaned up. "
+                    + "The Start shortcuts remain valid."));
+        var service = CreateService(
+            files,
+            groupIconProvider: provider);
+
+        var result = await service.SaveAndSyncAsync(
+            LauncherConfiguration.Empty,
+            current,
+            _ => Task.FromResult(current));
+
+        Assert.Equal(current, result.SavedConfiguration);
+        Assert.True(
+            File.Exists(Path.Combine(files.Root, group.EntryFileName)));
+        var failure = Assert.Single(
+            result.SyncResults,
+            item => item.Status == EntryShortcutSyncStatus.Failed);
+        Assert.Equal("IOException", failure.ExceptionType);
+        Assert.Equal(
+            "Generated group icons could not be cleaned up. "
+            + "The Start shortcuts remain valid.",
+            failure.SafeMessage);
+        Assert.Single(provider.PruneCalls);
+    }
+
+    [Fact]
     public async Task SaveAndSyncAsync_RenamedGroupIconFailurePreservesOldShortcut()
     {
         using var files = new TestFiles();
@@ -640,6 +765,7 @@ public sealed class EntryShortcutServiceTests
         Assert.Equal(EntryShortcutSyncStatus.RepairRequired, repair.Status);
         Assert.Equal(oldBytes, File.ReadAllBytes(oldShortcutPath));
         Assert.Empty(ReadLedgerEntryFileNames(files));
+        Assert.Empty(provider.PruneCalls);
     }
 
     [Fact]
@@ -839,7 +965,12 @@ public sealed class EntryShortcutServiceTests
             initialService.StageDeletionIntents(
                 previous,
                 LauncherConfiguration.Empty).IsSuccess);
-        var restartedService = CreateService(files);
+        var provider = new FakeGroupIconProvider(
+            _ => throw new InvalidOperationException(
+                "No active groups should resolve an icon."));
+        var restartedService = CreateService(
+            files,
+            groupIconProvider: provider);
 
         var results = await restartedService.ReconcileAsync(
             LauncherConfiguration.Empty);
@@ -850,6 +981,8 @@ public sealed class EntryShortcutServiceTests
                 result => result.Path == shortcutPath).IsSuccess);
         Assert.False(File.Exists(shortcutPath));
         Assert.Empty(ReadLedgerEntryFileNames(files));
+        var retainedPaths = Assert.Single(provider.PruneCalls);
+        Assert.Empty(retainedPaths);
     }
 
     [Fact]
@@ -862,7 +995,14 @@ public sealed class EntryShortcutServiceTests
         var fresh = Configuration(CreateGroup(
             Guid.Parse("11111111-1111-1111-1111-111111111111"),
             "Fresh"));
-        var reconciler = CreateService(files);
+        var provider = new FakeGroupIconProvider(
+            _ => new GroupIconResult(
+                files.IconPath,
+                "hash",
+                Unchanged: true));
+        var reconciler = CreateService(
+            files,
+            groupIconProvider: provider);
         var saver = CreateService(
             files,
             new EntryShortcutServiceTestHooks
@@ -909,6 +1049,8 @@ public sealed class EntryShortcutServiceTests
                 StringComparison.OrdinalIgnoreCase));
         Assert.Equal(1, Volatile.Read(ref saves));
         Assert.True(saveResult.StageResult.IsSuccess);
+        var retainedPaths = Assert.Single(provider.PruneCalls);
+        Assert.Equal(files.IconPath, retainedPaths[fresh.Groups[0].Id]);
     }
 
     [Fact]
@@ -1440,15 +1582,36 @@ public sealed class EntryShortcutServiceTests
     }
 
     private sealed class FakeGroupIconProvider(
-        Func<AppGroup, GroupIconResult> resolve)
+        Func<AppGroup, GroupIconResult> resolve,
+        GroupIconPruneResult? pruneResult = null)
         : IGroupIconProvider
     {
+        public List<IReadOnlyDictionary<Guid, string?>> PruneCalls { get; } = [];
+
         public Task<GroupIconResult> GetOrCreateAsync(
             AppGroup group,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(resolve(group));
+        }
+
+        public Task<GroupIconPruneResult> PruneAsync(
+            IReadOnlyDictionary<Guid, string?> retainedPaths,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            PruneCalls.Add(
+                retainedPaths.ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value));
+            return Task.FromResult(
+                pruneResult
+                ?? new GroupIconPruneResult(
+                    IsSuccess: true,
+                    RemovedPaths: [],
+                    Error: null,
+                    SafeMessage: null));
         }
     }
 }

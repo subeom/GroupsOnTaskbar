@@ -421,6 +421,12 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                     savedConfiguration,
                     iconProvider,
                     groupIconResults);
+                syncResults =
+                    await PruneGeneratedGroupIconsAfterSyncAsync(
+                        savedConfiguration,
+                        groupIconResults,
+                        syncResults,
+                        cancellationToken);
             }
             catch (OperationCanceledException)
                 when (cancellationToken.IsCancellationRequested)
@@ -477,11 +483,16 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                     configuration,
                     iconProvider,
                     cancellationToken);
-            return SyncConfigurationUnderLease(
+            var syncResults = SyncConfigurationUnderLease(
                 configuration,
                 configuration,
                 iconProvider,
                 groupIconResults);
+            return await PruneGeneratedGroupIconsAfterSyncAsync(
+                configuration,
+                groupIconResults,
+                syncResults,
+                cancellationToken);
         }
     }
 
@@ -552,6 +563,12 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                     configuration,
                     iconProvider,
                     groupIconResults);
+                syncResults =
+                    await PruneGeneratedGroupIconsAfterSyncAsync(
+                        configuration,
+                        groupIconResults,
+                        syncResults,
+                        cancellationToken);
             }
             catch (OperationCanceledException)
                 when (cancellationToken.IsCancellationRequested)
@@ -649,6 +666,109 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         }
 
         return results;
+    }
+
+    private async Task<EntryShortcutSyncResult[]>
+        PruneGeneratedGroupIconsAfterSyncAsync(
+            LauncherConfiguration configuration,
+            IReadOnlyDictionary<Guid, GroupIconResult>? groupIconResults,
+            EntryShortcutSyncResult[] syncResults,
+            CancellationToken cancellationToken)
+    {
+        if (_groupIconProvider is null
+            || groupIconResults is null
+            || syncResults.Any(result => !result.IsSuccess))
+        {
+            return syncResults;
+        }
+
+        var retainedPaths = new Dictionary<Guid, string?>();
+        foreach (var group in configuration.Groups)
+        {
+            if (!groupIconResults.TryGetValue(
+                    group.Id,
+                    out var iconResult)
+                || !iconResult.IsSuccess
+                || string.IsNullOrWhiteSpace(iconResult.Path))
+            {
+                return syncResults;
+            }
+
+            retainedPaths[group.Id] = iconResult.Path;
+        }
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_deletionLedger.Load().Count != 0)
+            {
+                return syncResults;
+            }
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return
+            [
+                .. syncResults,
+                EntryShortcutSyncResult.Failed(
+                    _deletionLedger.ResultPath,
+                    exception,
+                    "Pending Start shortcut deletions could not be confirmed. Generated group icons were not pruned.")
+            ];
+        }
+
+        try
+        {
+            var pruneResult =
+                await _groupIconProvider.PruneAsync(
+                    retainedPaths,
+                    cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (pruneResult?.IsSuccess == true)
+            {
+                return syncResults;
+            }
+
+            var failure = pruneResult?.Error
+                ?? new InvalidOperationException(
+                    "The group icon provider returned no successful prune result.");
+            var safeMessage = pruneResult?.SafeMessage;
+            if (string.IsNullOrWhiteSpace(safeMessage))
+            {
+                safeMessage =
+                    "Generated group icon artifacts could not be fully removed. Current Start shortcuts remain valid.";
+            }
+
+            return
+            [
+                .. syncResults,
+                EntryShortcutSyncResult.Failed(
+                    "generated-group-icons",
+                    failure,
+                    safeMessage)
+            ];
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return
+            [
+                .. syncResults,
+                EntryShortcutSyncResult.Failed(
+                    "generated-group-icons",
+                    exception,
+                    "Generated group icon artifacts could not be fully removed. Current Start shortcuts remain valid.")
+            ];
+        }
     }
 
     private EntryShortcutSyncResult[] SyncConfigurationUnderLease(

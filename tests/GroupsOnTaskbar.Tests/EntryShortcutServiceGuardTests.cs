@@ -356,6 +356,7 @@ public sealed class EntryShortcutServiceGuardTests
         Assert.Single(capturedIcons);
         Assert.DoesNotContain(failed.Id, capturedIcons.Keys);
         Assert.Equal(successfulIconPath, capturedIcons[successful.Id]);
+        Assert.Empty(provider.PruneCalls);
     }
 
     [Fact]
@@ -687,6 +688,8 @@ public sealed class EntryShortcutServiceGuardTests
     {
         public List<Guid> Calls { get; } = [];
 
+        public List<IReadOnlyDictionary<Guid, string?>> PruneCalls { get; } = [];
+
         public Task<GroupIconResult> GetOrCreateAsync(
             AppGroup group,
             CancellationToken cancellationToken = default)
@@ -694,6 +697,23 @@ public sealed class EntryShortcutServiceGuardTests
             cancellationToken.ThrowIfCancellationRequested();
             Calls.Add(group.Id);
             return Task.FromResult(resolve(group));
+        }
+
+        public Task<GroupIconPruneResult> PruneAsync(
+            IReadOnlyDictionary<Guid, string?> retainedPaths,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            PruneCalls.Add(
+                retainedPaths.ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value));
+            return Task.FromResult(
+                new GroupIconPruneResult(
+                    IsSuccess: true,
+                    RemovedPaths: [],
+                    Error: null,
+                    SafeMessage: null));
         }
     }
 }
