@@ -239,6 +239,54 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task LoadStateAsync_WhenDisplacedRestoreJournalCleanupFails_LoadsRestoredSettings()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var displacedPath = Path.Combine(
+            temporaryDirectory.Path,
+            "settings-v1.pre-reset-interrupted.json");
+        var publishedConfiguration =
+            ConfigurationValidator.Normalize(CreateConfiguration());
+        var publishedBytes = JsonSerializer.SerializeToUtf8Bytes(
+            publishedConfiguration,
+            LauncherConfigurationJsonContext.Default.LauncherConfiguration);
+        await File.WriteAllBytesAsync(displacedPath, publishedBytes);
+        await WriteResetJournalAsync(
+            temporaryDirectory.Path,
+            displacedPath,
+            Path.Combine(
+                temporaryDirectory.Path,
+                "settings-v1.corrupt-interrupted.json"),
+            ConfigurationSourceFingerprint.Create(publishedBytes));
+        var cleanupAttempts = 0;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            timeProvider: null,
+            new JsonGroupStoreTestHooks
+            {
+                BeforeDeleteResetJournal = _ =>
+                {
+                    cleanupAttempts++;
+                    throw new IOException(
+                        "Injected journal cleanup failure.");
+                }
+            });
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, state.Kind);
+        Assert.NotNull(state.Configuration);
+        Assert.Equivalent(publishedConfiguration, state.Configuration);
+        Assert.Equal(publishedBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.False(File.Exists(displacedPath));
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Equal(1, cleanupAttempts);
+    }
+
+    [Fact]
     public async Task LoadStateAsync_WhenInterruptedResetDisplacedFingerprintMismatches_ReturnsUnreadable()
     {
         using var temporaryDirectory = new TemporaryDirectory();
@@ -336,6 +384,46 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task LoadStateAsync_WhenSettingsExistWithMalformedJournal_LoadsSettingsAndRetainsUnremovableJournal()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var publishedConfiguration =
+            ConfigurationValidator.Normalize(CreateConfiguration());
+        var publishedBytes = JsonSerializer.SerializeToUtf8Bytes(
+            publishedConfiguration,
+            LauncherConfigurationJsonContext.Default.LauncherConfiguration);
+        await File.WriteAllBytesAsync(settingsPath, publishedBytes);
+        await File.WriteAllTextAsync(
+            ResetJournalPath(temporaryDirectory.Path),
+            "{ invalid-reset-journal");
+        var cleanupAttempts = 0;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            timeProvider: null,
+            new JsonGroupStoreTestHooks
+            {
+                BeforeDeleteResetJournal = _ =>
+                {
+                    cleanupAttempts++;
+                    throw new UnauthorizedAccessException(
+                        "Injected journal cleanup failure.");
+                }
+            });
+
+        var state = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, state.Kind);
+        Assert.NotNull(state.Configuration);
+        Assert.Equivalent(publishedConfiguration, state.Configuration);
+        Assert.Equal(publishedBytes, await File.ReadAllBytesAsync(settingsPath));
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Equal(1, cleanupAttempts);
+    }
+
+    [Fact]
     public async Task LoadStateAsync_WhenInterruptedResetJournalIsMalformed_ReturnsUnreadable()
     {
         using var temporaryDirectory = new TemporaryDirectory();
@@ -393,6 +481,95 @@ public sealed class JsonGroupStoreTests
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(displacedPaths[0]));
         Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
         Assert.Empty(Directory.GetFiles(temporaryDirectory.Path, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task BackUpAndResetAsync_WhenCommittedJournalCleanupFails_ReturnsSuccessAndRetainsJournal()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var settingsPath = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        await File.WriteAllBytesAsync(settingsPath, originalBytes);
+        var cleanupAttempts = 0;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            new FixedTimeProvider(
+                new DateTimeOffset(2026, 08, 18, 11, 52, 08, TimeSpan.Zero)),
+            new JsonGroupStoreTestHooks
+            {
+                BeforeDeleteResetJournal = journalPath =>
+                {
+                    cleanupAttempts++;
+                    Assert.Equal(
+                        ResetJournalPath(temporaryDirectory.Path),
+                        journalPath);
+                    throw new UnauthorizedAccessException(
+                        "Injected journal cleanup failure.");
+                }
+            });
+
+        var backupPath = await store.BackUpAndResetAsync();
+        var publishedConfiguration = JsonSerializer.Deserialize(
+            await File.ReadAllBytesAsync(settingsPath),
+            LauncherConfigurationJsonContext.Default.LauncherConfiguration);
+
+        Assert.Equal(
+            Path.Combine(
+                temporaryDirectory.Path,
+                "settings-v1.corrupt-20260818-115208.json"),
+            backupPath);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupPath));
+        Assert.NotNull(publishedConfiguration);
+        Assert.Equivalent(LauncherConfiguration.Empty, publishedConfiguration);
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Equal(1, cleanupAttempts);
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_WhenCommittedJournalCleanupStillFails_LoadsSettingsThenLaterCleansJournal()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var originalBytes = "{ not-valid-json"u8.ToArray();
+        await File.WriteAllBytesAsync(
+            Path.Combine(temporaryDirectory.Path, JsonGroupStore.SettingsFileName),
+            originalBytes);
+        var cleanupAttempts = 0;
+        var hooks = new JsonGroupStoreTestHooks
+        {
+            BeforeDeleteResetJournal = _ =>
+            {
+                cleanupAttempts++;
+                throw new UnauthorizedAccessException(
+                    "Injected journal cleanup failure.");
+            }
+        };
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            timeProvider: null,
+            testHooks: hooks);
+        await store.BackUpAndResetAsync();
+
+        var staleJournalState = await store.LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, staleJournalState.Kind);
+        Assert.NotNull(staleJournalState.Configuration);
+        Assert.Equivalent(
+            LauncherConfiguration.Empty,
+            staleJournalState.Configuration);
+        Assert.True(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
+        Assert.Equal(2, cleanupAttempts);
+
+        var cleanedState = await new JsonGroupStore(
+            temporaryDirectory.Path).LoadStateAsync();
+
+        Assert.Equal(ConfigurationLoadKind.Loaded, cleanedState.Kind);
+        Assert.NotNull(cleanedState.Configuration);
+        Assert.Equivalent(
+            LauncherConfiguration.Empty,
+            cleanedState.Configuration);
+        Assert.False(File.Exists(ResetJournalPath(temporaryDirectory.Path)));
     }
 
     [Fact]

@@ -13,4 +13,6 @@ internal sealed class JsonGroupStoreTestHooks
     public Action<string>? BeforeFinalBackupVerification { get; init; }
 
     public Action<string>? BeforeResetPublish { get; init; }
+
+    public Action<string>? BeforeDeleteResetJournal { get; init; }
 }

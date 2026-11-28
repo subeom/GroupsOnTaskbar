@@ -457,6 +457,7 @@ public sealed class JsonGroupStore : IGroupStore
             cancellationToken).ConfigureAwait(false);
 
         var sourceDisplaced = false;
+        var resetCommitted = false;
         try
         {
             _testHooks?.BeforeMove?.Invoke(temporaryPath, destinationPath);
@@ -491,6 +492,7 @@ public sealed class JsonGroupStore : IGroupStore
             try
             {
                 File.Move(temporaryPath, destinationPath, overwrite: false);
+                resetCommitted = true;
             }
             catch (Exception exception) when (
                 (exception is IOException or UnauthorizedAccessException)
@@ -502,10 +504,15 @@ public sealed class JsonGroupStore : IGroupStore
             }
 
             // Retain the displaced file as a verified pre-reset rollback copy.
-            DeleteResetJournal();
+            TryDeleteResetJournal();
         }
         catch (Exception failure)
         {
+            if (resetCommitted)
+            {
+                throw;
+            }
+
             if (!sourceDisplaced)
             {
                 try
@@ -576,6 +583,12 @@ public sealed class JsonGroupStore : IGroupStore
             return;
         }
 
+        if (FileOrDirectoryExists(_settingsPath))
+        {
+            TryDeleteResetJournal();
+            return;
+        }
+
         if (!File.Exists(_resetJournalPath))
         {
             throw new IOException(
@@ -609,12 +622,6 @@ public sealed class JsonGroupStore : IGroupStore
 
         var (displacedPath, backupPath) = ValidateResetJournal(journal);
 
-        if (FileOrDirectoryExists(_settingsPath))
-        {
-            DeleteResetJournal();
-            return;
-        }
-
         if (!File.Exists(displacedPath))
         {
             byte[] backupBytes;
@@ -642,7 +649,8 @@ public sealed class JsonGroupStore : IGroupStore
                 backupBytes,
                 backupPath,
                 _resetJournalPath,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                journalCleanupBestEffort: true).ConfigureAwait(false);
             return;
         }
 
@@ -681,18 +689,21 @@ public sealed class JsonGroupStore : IGroupStore
                 exception);
         }
 
-        DeleteResetJournal();
+        TryDeleteResetJournal();
     }
 
     private async Task RestoreAfterFailedDisplacementAsync(
         byte[] expectedBytes,
         string backupPath,
         string journalPath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool journalCleanupBestEffort = false)
     {
         if (Directory.Exists(_settingsPath))
         {
-            DeleteResetJournal(journalPath);
+            DeleteResetJournalAfterRestore(
+                journalPath,
+                journalCleanupBestEffort);
             return;
         }
 
@@ -720,7 +731,9 @@ public sealed class JsonGroupStore : IGroupStore
             }
             else
             {
-                DeleteResetJournal(journalPath);
+                DeleteResetJournalAfterRestore(
+                    journalPath,
+                    journalCleanupBestEffort);
                 throw new ConfigurationSourceChangedException(
                     _settingsPath,
                     exception);
@@ -729,7 +742,9 @@ public sealed class JsonGroupStore : IGroupStore
 
         if (existingBytes is not null)
         {
-            DeleteResetJournal(journalPath);
+            DeleteResetJournalAfterRestore(
+                journalPath,
+                journalCleanupBestEffort);
             if (!existingBytes.AsSpan().SequenceEqual(expectedBytes))
             {
                 throw new ConfigurationSourceChangedException(_settingsPath);
@@ -774,7 +789,9 @@ public sealed class JsonGroupStore : IGroupStore
         {
             if (FileOrDirectoryExists(_settingsPath))
             {
-                DeleteResetJournal(journalPath);
+                DeleteResetJournalAfterRestore(
+                    journalPath,
+                    journalCleanupBestEffort);
                 throw new ConfigurationSourceChangedException(
                     _settingsPath,
                     exception);
@@ -783,7 +800,9 @@ public sealed class JsonGroupStore : IGroupStore
             throw;
         }
 
-        DeleteResetJournal(journalPath);
+        DeleteResetJournalAfterRestore(
+            journalPath,
+            journalCleanupBestEffort);
     }
 
     private (string DisplacedPath, string BackupPath) ValidateResetJournal(
@@ -871,6 +890,24 @@ public sealed class JsonGroupStore : IGroupStore
     private void DeleteResetJournal()
         => DeleteResetJournal(_resetJournalPath);
 
+    private bool TryDeleteResetJournal()
+        => TryDeleteResetJournal(_resetJournalPath);
+
+    private bool TryDeleteResetJournal(string journalPath)
+    {
+        try
+        {
+            _testHooks?.BeforeDeleteResetJournal?.Invoke(journalPath);
+            File.Delete(journalPath);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static void DeleteResetJournal(string journalPath)
     {
         try
@@ -884,6 +921,19 @@ public sealed class JsonGroupStore : IGroupStore
                 $"Interrupted reset journal '{journalPath}' could not be removed after recovery.",
                 exception);
         }
+    }
+
+    private void DeleteResetJournalAfterRestore(
+        string journalPath,
+        bool bestEffort)
+    {
+        if (bestEffort)
+        {
+            TryDeleteResetJournal(journalPath);
+            return;
+        }
+
+        DeleteResetJournal(journalPath);
     }
 
     private async Task WriteBytesAtomicallyAsync(
