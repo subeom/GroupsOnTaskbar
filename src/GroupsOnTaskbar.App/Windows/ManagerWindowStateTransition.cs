@@ -51,8 +51,12 @@ public static class ManagerWindowStateTransition
         ArgumentNullException.ThrowIfNull(currentConfig);
         ArgumentNullException.ThrowIfNull(committedSnapshot);
 
-        if (hasPendingChanges
-            || !IsUsableIncomingState(incomingState)
+        if (hasPendingChanges)
+        {
+            return false;
+        }
+
+        if (!IsUsableIncomingState(incomingState)
             || isInteractionLocked)
         {
             return false;
@@ -95,9 +99,13 @@ public static class ManagerWindowStateTransition
         ArgumentNullException.ThrowIfNull(currentConfig);
         ArgumentNullException.ThrowIfNull(committedSnapshot);
 
-        return (IsNormalState(previousState)
-                || IsUnavailableState(previousState))
-            && IsUsableIncomingState(incomingState)
+        if (!IsNormalState(previousState)
+            && !IsUnavailableState(previousState))
+        {
+            return false;
+        }
+
+        return IsUsableIncomingState(incomingState)
             && hasPendingChanges
             && !isInteractionLocked
             && !currentConfig.Equals(committedSnapshot);

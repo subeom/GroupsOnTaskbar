@@ -44,7 +44,7 @@ public sealed class OpenManagerRoutingTests
         var openManager = GetRange(
             source,
             "private async Task OpenManagerAsync()",
-            "private async Task ReconcileManagerEntriesAsync");
+            "private async Task<LauncherConfiguration?> ReconcileManagerEntriesAsync");
 
         Assert.Contains(
             "() => _ = OpenManagerAsync()",
@@ -59,22 +59,22 @@ public sealed class OpenManagerRoutingTests
             openManager,
             StringComparison.Ordinal);
         Assert.Contains(
-            "_managerWindowController.Open(state);",
+            "_managerWindowController.Open(refreshedState);",
             openManager,
             StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Usable_manager_states_reconcile_without_reloading_config()
+    public void Usable_manager_states_reconcile_the_latest_saved_config()
     {
         var source = ReadAppSource();
         var openManager = GetRange(
             source,
             "private async Task OpenManagerAsync()",
-            "private async Task ReconcileManagerEntriesAsync");
+            "private async Task<LauncherConfiguration?> ReconcileManagerEntriesAsync");
         var reconcile = GetRange(
             source,
-            "private async Task ReconcileManagerEntriesAsync",
+            "private async Task<LauncherConfiguration?> ReconcileManagerEntriesAsync",
             "private async Task OpenManagerRuntimeUnavailableAsync");
 
         Assert.Contains(
@@ -94,7 +94,23 @@ public sealed class OpenManagerRoutingTests
             openManager,
             StringComparison.Ordinal);
         Assert.Contains(
-            "_currentConfiguration = state.Configuration;",
+            "fallbackConfiguration",
+            openManager,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "reconciledConfiguration",
+            openManager,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "state with",
+            openManager,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_managerWindowController.Open(refreshedState);",
+            openManager,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_managerWindowController.OpenRuntimeUnavailable(",
             openManager,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -102,16 +118,16 @@ public sealed class OpenManagerRoutingTests
             reconcile,
             StringComparison.Ordinal);
         Assert.Contains(
-            "_ => Task.FromResult(configuration)",
+            "token => _groupStore!.LoadAsync(token)",
             reconcile,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
-            "_groupStore.LoadAsync",
+            "Task.FromResult(",
             reconcile,
             StringComparison.Ordinal);
         Assert.Contains(
-            "_currentConfiguration = LauncherConfiguration.Empty;",
-            openManager,
+            "reconcileResult.Configuration",
+            reconcile,
             StringComparison.Ordinal);
     }
 
@@ -180,7 +196,7 @@ public sealed class OpenManagerRoutingTests
         var openManager = GetRange(
             source,
             "private async Task OpenManagerAsync()",
-            "private async Task ReconcileManagerEntriesAsync");
+            "private async Task<LauncherConfiguration?> ReconcileManagerEntriesAsync");
         var unavailable = GetRange(
             source,
             "private async Task OpenManagerRuntimeUnavailableAsync",

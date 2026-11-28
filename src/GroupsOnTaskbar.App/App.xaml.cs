@@ -255,6 +255,7 @@ public partial class App : Application
                 return;
             }
 
+            LauncherConfiguration fallbackConfiguration;
             switch (state.Kind)
             {
                 case ConfigurationLoadKind.Loaded
@@ -267,17 +268,11 @@ public partial class App : Application
                         return;
                     }
 
-                    _currentConfiguration = state.Configuration;
-                    await ReconcileManagerEntriesAsync(
-                        state.Configuration);
-                    _managerWindowController.Open(state);
-                    return;
+                    fallbackConfiguration = state.Configuration;
+                    break;
                 case ConfigurationLoadKind.Missing:
-                    _currentConfiguration = LauncherConfiguration.Empty;
-                    await ReconcileManagerEntriesAsync(
-                        LauncherConfiguration.Empty);
-                    _managerWindowController.Open(state);
-                    return;
+                    fallbackConfiguration = LauncherConfiguration.Empty;
+                    break;
                 case ConfigurationLoadKind.Corrupt
                     or ConfigurationLoadKind.Unreadable
                     or ConfigurationLoadKind.UnsupportedSchema:
@@ -289,6 +284,23 @@ public partial class App : Application
                             $"The settings store reported an unknown load state ({(int)state.Kind})."));
                     return;
             }
+
+            var reconciledConfiguration =
+                await ReconcileManagerEntriesAsync(fallbackConfiguration);
+            var refreshedState = state with
+            {
+                Configuration =
+                    reconciledConfiguration ?? fallbackConfiguration
+            };
+            if (reconciledConfiguration is null)
+            {
+                _managerWindowController.OpenRuntimeUnavailable(
+                    refreshedState,
+                    "Taskbar Groups could not load the latest settings for Start entry reconciliation. Review the application log, then restart the Manager.");
+                return;
+            }
+
+            _managerWindowController.Open(refreshedState);
         }
         finally
         {
@@ -296,15 +308,22 @@ public partial class App : Application
         }
     }
 
-    private async Task ReconcileManagerEntriesAsync(
-        LauncherConfiguration configuration)
+    private async Task<LauncherConfiguration?> ReconcileManagerEntriesAsync(
+        LauncherConfiguration fallbackConfiguration)
     {
+        ArgumentNullException.ThrowIfNull(fallbackConfiguration);
+        _currentConfiguration = fallbackConfiguration;
         try
         {
             var reconcileResult =
                 await _entryShortcutSyncService!
                     .ReconcileLatestAsync(
-                        _ => Task.FromResult(configuration));
+                        token => _groupStore!.LoadAsync(token));
+            if (reconcileResult.Configuration is not null)
+            {
+                _currentConfiguration = reconcileResult.Configuration;
+            }
+
             _startupEntryRepairResults =
                 reconcileResult.SyncResults
                     .Where(result => !result.IsSuccess)
@@ -326,6 +345,8 @@ public partial class App : Application
                 {
                 }
             }
+
+            return reconcileResult.Configuration;
         }
         catch (Exception exception)
         {
@@ -347,6 +368,7 @@ public partial class App : Application
                     exception,
                     "The Manager could not reconcile Start entries.")
             ];
+            return null;
         }
     }
 

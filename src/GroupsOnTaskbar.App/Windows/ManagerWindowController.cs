@@ -67,7 +67,12 @@ public sealed class ManagerWindowController
         => OpenCore(startupLoadState, runtimeUnavailableMessage: null);
 
     public void OpenRuntimeUnavailable(string? message)
-        => OpenCore(startupLoadState: null, message);
+        => OpenRuntimeUnavailable(startupLoadState: null, message);
+
+    public void OpenRuntimeUnavailable(
+        ConfigurationLoadState? startupLoadState,
+        string? message)
+        => OpenCore(startupLoadState, message);
 
     private void OpenCore(
         ConfigurationLoadState? startupLoadState,
@@ -100,25 +105,28 @@ public sealed class ManagerWindowController
                 }
                 else
                 {
-                    var effectiveRuntimeUnavailableMessage =
-                        runtimeUnavailableMessage;
-                    if (effectiveRuntimeUnavailableMessage is null
-                        && ManagerWindowStateTransition
-                            .GetBlockedTransitionMessage(
-                                existingWindow.ViewModel.State,
-                                startupLoadState,
-                                currentConfiguration,
-                                existingWindow.ViewModel)
-                            is string blockedTransitionMessage)
+                    string? blockedTransitionMessage = null;
+                    if (runtimeUnavailableMessage is null)
                     {
-                        effectiveRuntimeUnavailableMessage =
-                            blockedTransitionMessage;
+                        blockedTransitionMessage =
+                            ManagerWindowStateTransition
+                                .GetBlockedTransitionMessage(
+                                    existingWindow.ViewModel.State,
+                                    startupLoadState,
+                                    currentConfiguration,
+                                    existingWindow.ViewModel);
                     }
 
                     SetManagerState(
                         existingWindow.ViewModel,
                         startupLoadState,
-                        effectiveRuntimeUnavailableMessage);
+                        runtimeUnavailableMessage);
+                    if (blockedTransitionMessage is not null)
+                    {
+                        existingWindow.ViewModel.SetErrorMessage(
+                            blockedTransitionMessage);
+                    }
+
                     existingWindow.Activate();
                     return;
                 }

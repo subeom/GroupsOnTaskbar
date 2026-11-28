@@ -67,6 +67,14 @@ public sealed class ManagerStateSourceContractTests
             "existingWindow.ViewModel",
             existingWindowBranch,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "existingWindow.ViewModel.SetErrorMessage(",
+            existingWindowBranch,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "effectiveRuntimeUnavailableMessage",
+            existingWindowBranch,
+            StringComparison.Ordinal);
 
         var transitionSource = File.ReadAllText(
             RepositoryPathLocator.Get(
@@ -108,6 +116,11 @@ public sealed class ManagerStateSourceContractTests
             "public void OpenRuntimeUnavailable(string? message)",
             source,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "public void OpenRuntimeUnavailable(\n"
+            + "        ConfigurationLoadState? startupLoadState,",
+            source,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -121,28 +134,24 @@ public sealed class ManagerStateSourceContractTests
         var openManager = GetRange(
             source,
             "private async Task OpenManagerAsync()",
-            "private async Task ReconcileManagerEntriesAsync");
+            "private async Task<LauncherConfiguration?> ReconcileManagerEntriesAsync");
 
         Assert.Contains(
             "state = await _groupStore.LoadStateAsync();",
             openManager,
             StringComparison.Ordinal);
-        var loadedConfig = openManager.IndexOf(
-            "_currentConfiguration = state.Configuration;",
+        var refreshedState = openManager.IndexOf(
+            "var refreshedState = state with",
             StringComparison.Ordinal);
-        var loadedOpen = openManager.IndexOf(
-            "_managerWindowController.Open(state);",
-            loadedConfig + 1,
+        var refreshedOpen = openManager.IndexOf(
+            "_managerWindowController.Open(refreshedState);",
+            refreshedState + 1,
             StringComparison.Ordinal);
-        var missingConfig = openManager.IndexOf(
-            "_currentConfiguration = LauncherConfiguration.Empty;",
+        Assert.True(refreshedState >= 0 && refreshedOpen > refreshedState);
+        Assert.Contains(
+            "reconciledConfiguration ?? fallbackConfiguration",
+            openManager,
             StringComparison.Ordinal);
-        var missingOpen = openManager.IndexOf(
-            "_managerWindowController.Open(state);",
-            missingConfig + 1,
-            StringComparison.Ordinal);
-        Assert.True(loadedConfig >= 0 && loadedOpen > loadedConfig);
-        Assert.True(missingConfig >= 0 && missingOpen > missingConfig);
         Assert.Contains(
             "ConfigurationLoadKind.Corrupt",
             openManager,
@@ -211,6 +220,30 @@ public sealed class ManagerStateSourceContractTests
                     "src",
                     "GroupsOnTaskbar.App",
                     "ManagerWindow.xaml.cs")),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Child_preview_fingerprint_handoff_is_an_explicit_Task16_gate()
+    {
+        var source = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "Windows",
+                "ManagerPreviewConfigurationGuard.cs"));
+
+        Assert.Contains(
+            "Task16",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "child preview fingerprint handoff",
+            source,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(
+            "TODO",
+            source,
             StringComparison.Ordinal);
     }
 

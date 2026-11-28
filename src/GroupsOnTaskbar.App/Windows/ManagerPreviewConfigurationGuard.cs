@@ -3,6 +3,12 @@ using GroupsOnTaskbar.Core.Models;
 
 namespace GroupsOnTaskbar.App.Windows;
 
+/// <summary>
+/// Guards Manager preview against stale committed configuration snapshots.
+/// </summary>
+/// <remarks>
+/// The child preview fingerprint handoff is the Task16 integration gate and is intentionally not performed here.
+/// </remarks>
 public static class ManagerPreviewConfigurationGuard
 {
     public const string ConfigurationChangedMessage =
