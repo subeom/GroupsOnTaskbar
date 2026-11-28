@@ -308,6 +308,88 @@ public sealed class GroupIconServiceTests
     }
 
     [Fact]
+    public async Task Shortcut_link_retries_fresh_target_after_degraded_persisted_fallback()
+    {
+        using var files = new TestFiles();
+        var retarget = new RetargetedShortcutFixture();
+        var freshPixels =
+            CreatePixels(48, 48, 0x10, 0xd0, 0x70, 0xff);
+        var persistedPixels =
+            CreatePixels(48, 48, 0x80, 0x20, 0xb0, 0xff);
+        var freshAttempts = 0;
+        var cachePaths = new List<string>();
+        var extractor = new RecordingIconExtractor
+        {
+            ResolveTarget = _ => retarget.CurrentTargetPath,
+            Shell = (path, _) =>
+            {
+                if (path.Equals(
+                    retarget.CurrentTargetPath,
+                    StringComparison.Ordinal))
+                {
+                    freshAttempts++;
+                    if (freshAttempts == 1)
+                    {
+                        throw new IOException(
+                            "The freshly resolved icon is temporarily unavailable.");
+                    }
+
+                    return freshPixels;
+                }
+
+                return path.Equals(
+                    retarget.PersistedTargetPath,
+                    StringComparison.Ordinal)
+                    ? persistedPixels
+                    : null;
+            }
+        };
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor,
+            new ShortcutIconServiceTestHooks
+            {
+                ReadCachedPixelsAsync = (cachePath, _) =>
+                {
+                    cachePaths.Add(cachePath);
+                    return Task.FromResult<byte[]?>(
+                        File.Exists(cachePath) ? freshPixels : null);
+                }
+            });
+        var shortcut = CreateShortcut(
+            0,
+            WindowsTargetKind.ShellLink,
+            retarget.ShortcutPath,
+            retarget.PersistedTargetPath);
+        var cacheFolder = Path.Combine(files.Root, "IconCache");
+
+        var degraded = await service.GetIconAssetAsync(shortcut);
+
+        Assert.Equal(persistedPixels, degraded!.RgbaPixels);
+        Assert.False(Directory.Exists(cacheFolder));
+
+        var preferred = await service.GetIconAssetAsync(shortcut);
+
+        Assert.Equal(freshPixels, preferred!.RgbaPixels);
+        Assert.NotEqual(degraded.Fingerprint, preferred.Fingerprint);
+        Assert.Single(Directory.GetFiles(cacheFolder, "*.png"));
+
+        var cached = await service.GetIconAssetAsync(shortcut);
+
+        Assert.Equal(freshPixels, cached!.RgbaPixels);
+        Assert.Equal(preferred.Fingerprint, cached.Fingerprint);
+        Assert.Equal(2, freshAttempts);
+        Assert.Equal(
+            1,
+            extractor.Calls.Count(
+                call => call == $@"shell:{retarget.PersistedTargetPath}:48"));
+        Assert.All(
+            cachePaths,
+            path => Assert.Equal(cachePaths[0], path));
+    }
+
+    [Fact]
     public async Task Shortcut_link_retarget_changes_cache_path_and_fingerprint()
     {
         using var files = new TestFiles();
@@ -545,6 +627,54 @@ public sealed class GroupIconServiceTests
         Assert.Equal(
             [@"shell:C:\Apps\Target.exe:48"],
             extractor.Calls);
+    }
+
+    [Fact]
+    public async Task Shortcut_generic_fallback_bypasses_cache()
+    {
+        using var files = new TestFiles();
+        var cacheReads = 0;
+        var extractor = new RecordingIconExtractor();
+        var service = new ShortcutIconService(
+            files.Root,
+            new CapturingLogger(),
+            extractor,
+            new ShortcutIconServiceTestHooks
+            {
+                ReadCachedPixelsAsync = (_, _) =>
+                {
+                    cacheReads++;
+                    return Task.FromResult<byte[]?>(null);
+                }
+            });
+        var targetPath = @"C:\Apps\Missing.exe";
+        var lastWriteUtc = new DateTimeOffset(
+            2026,
+            8,
+            18,
+            12,
+            30,
+            0,
+            TimeSpan.Zero);
+
+        var first = await service.GetIconAssetAsync(
+            targetPath,
+            lastWriteUtc);
+        var second = await service.GetIconAssetAsync(
+            targetPath,
+            lastWriteUtc);
+
+        Assert.True(first.IsGeneric);
+        Assert.True(second.IsGeneric);
+        Assert.Equal(2, cacheReads);
+        Assert.Equal(
+            [
+                $@"shell:{targetPath}:48",
+                $@"shell:{targetPath}:48"
+            ],
+            extractor.Calls);
+        Assert.False(
+            Directory.Exists(Path.Combine(files.Root, "IconCache")));
     }
 
     [Fact]

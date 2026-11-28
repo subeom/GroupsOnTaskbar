@@ -21,7 +21,7 @@ public sealed class ShortcutIconService(
     private const uint DibRgbColors = 0;
     private const uint DiNormal = 0x0003;
     private const uint SlgpRawPath = 0x4;
-    private const string ExtractionSourceVersion = "shell-image-v4";
+    private const string ExtractionSourceVersion = "shell-image-v5";
     private readonly string _iconCacheFolderPath =
         Path.Combine(localFolderPath, "IconCache");
     private readonly IAppLogger _logger =
@@ -196,23 +196,24 @@ public sealed class ShortcutIconService(
             }
         }
 
-        var failure = ExtractIconPixels(
+        var extraction = ExtractIconPixels(
             normalizedPath,
             source.FreshTarget?.Path,
             source.FallbackTarget?.Path,
             source.ExplicitIcon,
+            source.FreshResolutionFailed,
             cancellationToken);
-        if (failure.Pixels is not null)
+        if (extraction.Pixels is not null)
         {
             var asset = new ShortcutIconAsset(
                 IconSize,
                 IconSize,
-                failure.Pixels,
+                extraction.Pixels,
                 ComputeFingerprint(
-                    failure.Pixels,
+                    extraction.Pixels,
                     fingerprintIdentity,
                     source.Source.LastWriteUtc));
-            if (source.ExplicitIcon.IsReliable)
+            if (extraction.IsCacheable)
             {
                 await TryWriteCacheAsync(
                     cachePath,
@@ -224,7 +225,7 @@ public sealed class ShortcutIconService(
         }
 
         await LogFailureOnceAsync(
-            failure.Exception
+            extraction.Exception
                 ?? new FileNotFoundException(
                     "No Windows Shell icon was available.",
                     normalizedPath),
@@ -254,10 +255,12 @@ public sealed class ShortcutIconService(
                 sourceFile,
                 persistedTarget,
                 null,
-                IconSourceDescriptor.None);
+                IconSourceDescriptor.None,
+                FreshResolutionFailed: false);
         }
 
         IconFileIdentity? freshTarget = null;
+        var freshResolutionFailed = false;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -271,6 +274,7 @@ public sealed class ShortcutIconService(
             IsExtractionFailure(exception)
             && exception is not OperationCanceledException)
         {
+            freshResolutionFailed = true;
         }
 
         var fallbackTarget = freshTarget is not null
@@ -287,7 +291,8 @@ public sealed class ShortcutIconService(
             sourceFile,
             freshTarget,
             fallbackTarget,
-            explicitIcon);
+            explicitIcon,
+            freshResolutionFailed);
     }
 
     private async Task<IconSourceDescriptor> DescribeExplicitIconAsync(
@@ -318,9 +323,11 @@ public sealed class ShortcutIconService(
         string? freshResolvedTargetPath,
         string? fallbackResolvedTargetPath,
         IconSourceDescriptor explicitIcon,
+        bool freshResolutionFailed,
         CancellationToken cancellationToken)
     {
         Exception? failure = null;
+        var isDegraded = false;
         if (normalizedPath.EndsWith(
                 ".lnk",
                 StringComparison.OrdinalIgnoreCase))
@@ -336,7 +343,14 @@ public sealed class ShortcutIconService(
                 {
                     return new IconExtractionResult(
                         explicitPixels,
-                        null);
+                        null,
+                        IsDegraded: false,
+                        IsCacheable: explicitIcon.IsReliable);
+                }
+
+                if (explicitIcon.HasExplicitIcon || !explicitIcon.IsReliable)
+                {
+                    isDegraded = true;
                 }
             }
             catch (Exception exception) when (
@@ -344,6 +358,10 @@ public sealed class ShortcutIconService(
                 && exception is not OperationCanceledException)
             {
                 failure = exception;
+                if (explicitIcon.HasExplicitIcon || !explicitIcon.IsReliable)
+                {
+                    isDegraded = true;
+                }
             }
         }
 
@@ -359,14 +377,20 @@ public sealed class ShortcutIconService(
                 {
                     return new IconExtractionResult(
                         resolvedIcon,
-                        null);
+                        null,
+                        isDegraded,
+                        IsCacheable:
+                            explicitIcon.IsReliable && !isDegraded);
                 }
+
+                isDegraded = true;
             }
             catch (Exception exception) when (
                 IsExtractionFailure(exception)
                 && exception is not OperationCanceledException)
             {
                 failure = exception;
+                isDegraded = true;
             }
         }
 
@@ -382,14 +406,19 @@ public sealed class ShortcutIconService(
                 {
                     return new IconExtractionResult(
                         fallbackIcon,
-                        null);
+                        null,
+                        IsDegraded: true,
+                        IsCacheable: false);
                 }
+
+                isDegraded = true;
             }
             catch (Exception exception) when (
                 IsExtractionFailure(exception)
                 && exception is not OperationCanceledException)
             {
                 failure = exception;
+                isDegraded = true;
             }
         }
 
@@ -403,17 +432,29 @@ public sealed class ShortcutIconService(
             {
                 return new IconExtractionResult(
                     shellIcon,
-                    null);
+                    null,
+                    isDegraded || freshResolutionFailed,
+                    IsCacheable:
+                        explicitIcon.IsReliable
+                        && !isDegraded
+                        && !freshResolutionFailed);
             }
+
+            isDegraded = true;
         }
         catch (Exception exception) when (
             IsExtractionFailure(exception)
             && exception is not OperationCanceledException)
         {
             failure = exception;
+            isDegraded = true;
         }
 
-        return new IconExtractionResult(null, failure);
+        return new IconExtractionResult(
+            null,
+            failure,
+            isDegraded || freshResolutionFailed,
+            IsCacheable: false);
     }
 
     private static IconSourceDescriptor DescribeExplicitLinkIcon(
@@ -1275,7 +1316,9 @@ public sealed class ShortcutIconService(
 
     private readonly record struct IconExtractionResult(
         byte[]? Pixels,
-        Exception? Exception);
+        Exception? Exception,
+        bool IsDegraded,
+        bool IsCacheable);
 
     private readonly record struct IconFileIdentity(
         string Path,
@@ -1297,7 +1340,8 @@ public sealed class ShortcutIconService(
         IconFileIdentity Source,
         IconFileIdentity? FreshTarget,
         IconFileIdentity? FallbackTarget,
-        IconSourceDescriptor ExplicitIcon);
+        IconSourceDescriptor ExplicitIcon,
+        bool FreshResolutionFailed);
 
     private sealed class NativeWindowsIconExtractor : IWindowsIconExtractor
     {

@@ -75,6 +75,10 @@ public sealed class ShortcutIconStaticContractTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
+            "\"shell-image-v5\"",
+            source,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
             "\"shell-image-v4\"",
             source,
             StringComparison.Ordinal);
@@ -96,6 +100,18 @@ public sealed class ShortcutIconStaticContractTests
             StringComparison.Ordinal);
         Assert.Contains(
             "ResolveShortcutIconAsync(",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "bool IsDegraded",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "bool IsCacheable",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "if (extraction.IsCacheable)",
             source,
             StringComparison.Ordinal);
         Assert.Matches(
