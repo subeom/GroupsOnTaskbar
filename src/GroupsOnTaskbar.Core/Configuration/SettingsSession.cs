@@ -6,7 +6,7 @@ public sealed class SettingsSession
 {
     private readonly IGroupStore _groupStore;
     private readonly Func<string, bool> _fileExists;
-    private readonly LauncherConfiguration _originalConfiguration;
+    private LauncherConfiguration _originalConfiguration;
     private ConfigurationEditor _editor;
 
     public SettingsSession(
@@ -23,6 +23,12 @@ public sealed class SettingsSession
     public string? ErrorMessage { get; private set; }
 
     public LauncherConfiguration Snapshot => _editor.Snapshot;
+
+    public LauncherConfiguration CommittedConfiguration =>
+        _originalConfiguration;
+
+    public bool HasPendingChanges =>
+        !Snapshot.Equals(_originalConfiguration);
 
     public Guid? AddGroup(string name)
         => ExecuteGuidMutation(() => _editor.AddGroup(name));
@@ -75,6 +81,16 @@ public sealed class SettingsSession
     public void Cancel()
     {
         _editor = new ConfigurationEditor(_originalConfiguration, _fileExists);
+        ClearError();
+    }
+
+    public void Rebase(LauncherConfiguration committedConfiguration)
+    {
+        ArgumentNullException.ThrowIfNull(committedConfiguration);
+        _originalConfiguration = committedConfiguration;
+        _editor = new ConfigurationEditor(
+            committedConfiguration,
+            _fileExists);
         ClearError();
     }
 

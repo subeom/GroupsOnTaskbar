@@ -7,7 +7,8 @@ public static class LauncherPresentationBuilder
     public static LauncherPresentation Create(
         LauncherConfiguration configuration,
         Guid? previousSelectedGroupId = null,
-        Func<string, bool>? fileExists = null)
+        Func<string, bool>? fileExists = null,
+        Guid? requestedGroupId = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
@@ -41,8 +42,22 @@ public static class LauncherPresentationBuilder
             .ToArray();
 
         var groups = Array.AsReadOnly(projectedGroups);
-        var selectedGroupId = ResolveSelectedGroupId(configuration.Groups, previousSelectedGroupId);
-        return new LauncherPresentation(groups, selectedGroupId);
+        if (requestedGroupId is Guid explicitGroupId
+            && !configuration.Groups.Any(
+                group => group.Id == explicitGroupId))
+        {
+            return new LauncherPresentation(
+                groups,
+                SelectedGroupId: null,
+                MissingRequestedGroupId: explicitGroupId);
+        }
+
+        var selectedGroupId = ResolveSelectedGroupId(
+            configuration.Groups,
+            requestedGroupId ?? previousSelectedGroupId);
+        return new LauncherPresentation(
+            groups,
+            selectedGroupId);
     }
 
     public static Guid? ResolveSelectedGroupId(

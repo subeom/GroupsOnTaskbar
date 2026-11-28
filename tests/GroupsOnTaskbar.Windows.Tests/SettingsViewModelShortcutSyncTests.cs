@@ -579,19 +579,25 @@ public sealed class SettingsViewModelShortcutSyncTests
         viewModel.AddGroup();
         var saved = await viewModel.SaveAsync();
         var committedName = Assert.Single(saved.Groups).Name;
+        Assert.False(viewModel.HasPendingChanges);
+        Assert.Equal("Close", viewModel.CancelButtonText);
 
         viewModel.GroupNameInput = "Uncommitted edit";
         viewModel.ApplyGroupName();
+        Assert.True(viewModel.HasPendingChanges);
+        Assert.Equal("Cancel", viewModel.CancelButtonText);
         viewModel.Cancel();
 
         Assert.Equal(
-            "Uncommitted edit",
+            committedName,
             Assert.Single(session.Snapshot.Groups).Name);
         Assert.Equal(
             committedName,
             Assert.Single(store.PersistedConfiguration.Groups).Name);
         Assert.True(viewModel.HasCommittedSave);
         Assert.True(viewModel.HasEntryShortcutSyncErrors);
+        Assert.False(viewModel.HasPendingChanges);
+        Assert.Equal("Close", viewModel.CancelButtonText);
     }
 
     [Fact]

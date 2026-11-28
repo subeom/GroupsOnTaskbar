@@ -8,12 +8,14 @@ public sealed record LauncherPresentation
 
     public LauncherPresentation(
         IReadOnlyList<GroupPresentation> Groups,
-        Guid? SelectedGroupId)
+        Guid? SelectedGroupId,
+        Guid? MissingRequestedGroupId = null)
     {
         ArgumentNullException.ThrowIfNull(Groups);
 
         this.Groups = Groups;
         this.SelectedGroupId = SelectedGroupId;
+        this.MissingRequestedGroupId = MissingRequestedGroupId;
     }
 
     public IReadOnlyList<GroupPresentation> Groups
@@ -28,6 +30,11 @@ public sealed record LauncherPresentation
 
     public Guid? SelectedGroupId { get; init; }
 
+    public Guid? MissingRequestedGroupId { get; init; }
+
+    public bool IsMissingRequestedGroup =>
+        MissingRequestedGroupId is not null;
+
     public GroupPresentation? SelectedGroup => Groups.FirstOrDefault(group => group.Id == SelectedGroupId);
 
     public bool HasShortcuts => SelectedGroup?.Shortcuts.Count > 0;
@@ -37,7 +44,9 @@ public sealed record LauncherPresentation
         return ReferenceEquals(this, other)
             || (other is not null
                 && Groups.SequenceEqual(other.Groups)
-                && SelectedGroupId == other.SelectedGroupId);
+                && SelectedGroupId == other.SelectedGroupId
+                && MissingRequestedGroupId
+                    == other.MissingRequestedGroupId);
     }
 
     public override int GetHashCode()
@@ -49,6 +58,7 @@ public sealed record LauncherPresentation
         }
 
         hash.Add(SelectedGroupId);
+        hash.Add(MissingRequestedGroupId);
         return hash.ToHashCode();
     }
 
@@ -58,6 +68,16 @@ public sealed record LauncherPresentation
     {
         Groups = this.Groups;
         SelectedGroupId = this.SelectedGroupId;
+    }
+
+    public void Deconstruct(
+        out IReadOnlyList<GroupPresentation> Groups,
+        out Guid? SelectedGroupId,
+        out Guid? MissingRequestedGroupId)
+    {
+        Groups = this.Groups;
+        SelectedGroupId = this.SelectedGroupId;
+        MissingRequestedGroupId = this.MissingRequestedGroupId;
     }
 }
 

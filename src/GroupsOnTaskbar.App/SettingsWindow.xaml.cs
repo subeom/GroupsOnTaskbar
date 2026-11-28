@@ -246,7 +246,8 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
-        if (!ViewModel.HasCommittedSave)
+        if (!ViewModel.HasCommittedSave
+            || ViewModel.HasPendingChanges)
         {
             ViewModel.Cancel();
         }

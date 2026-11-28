@@ -314,10 +314,23 @@ public partial class App : Application
             var presentation = await Task.Run(
                 () => LauncherPresentationBuilder.Create(
                     configuration,
-                    preferredGroupId),
+                    preferredGroupId,
+                    requestedGroupId: requestedGroupId),
                 CancellationToken.None);
 
             await _launcherViewModel.LoadAsync(presentation);
+            if (presentation.MissingRequestedGroupId is Guid missingGroupId)
+            {
+                _mainWindow!.ShowStatus(
+                    "Group not found",
+                    $"The requested group ({missingGroupId:D}) no longer exists. Open Settings to choose a current group or inspect the configuration.",
+                    InfoBarSeverity.Warning);
+            }
+            else
+            {
+                _mainWindow!.ClearStatus();
+            }
+
             return true;
         }
         finally

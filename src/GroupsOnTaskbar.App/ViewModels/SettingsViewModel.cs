@@ -179,10 +179,12 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    public string CancelButtonText =>
-        HasCommittedSave ? "Close" : "Cancel";
+    public bool HasPendingChanges => _session.HasPendingChanges;
 
-    public bool CanDiscardChanges => !HasCommittedSave;
+    public string CancelButtonText =>
+        HasCommittedSave && !HasPendingChanges ? "Close" : "Cancel";
+
+    public bool CanDiscardChanges => HasPendingChanges || !HasCommittedSave;
 
     public bool HasErrorMessage => !string.IsNullOrWhiteSpace(ErrorMessage);
 
@@ -481,7 +483,11 @@ public sealed class SettingsViewModel : ObservableObject
             }
 
             _entryShortcutSyncBaseline = savedConfiguration;
+            _session.Rebase(savedConfiguration);
             HasCommittedSave = true;
+            OnPropertyChanged(nameof(HasPendingChanges));
+            OnPropertyChanged(nameof(CancelButtonText));
+            OnPropertyChanged(nameof(CanDiscardChanges));
             SyncSessionError();
             if (_entryShortcutSyncService is not null)
             {
@@ -518,7 +524,7 @@ public sealed class SettingsViewModel : ObservableObject
             return;
         }
 
-        if (HasCommittedSave)
+        if (HasCommittedSave && !HasPendingChanges)
         {
             return;
         }
@@ -526,6 +532,9 @@ public sealed class SettingsViewModel : ObservableObject
         _session.Cancel();
         SyncSessionError();
         ReloadFromSession();
+        OnPropertyChanged(nameof(HasPendingChanges));
+        OnPropertyChanged(nameof(CancelButtonText));
+        OnPropertyChanged(nameof(CanDiscardChanges));
     }
 
     public void ClearErrorMessage()
@@ -566,6 +575,9 @@ public sealed class SettingsViewModel : ObservableObject
     private void ReloadFromSession(Guid? preferredGroupId = null, Guid? preferredShortcutId = null)
     {
         var snapshot = _session.Snapshot;
+        OnPropertyChanged(nameof(HasPendingChanges));
+        OnPropertyChanged(nameof(CancelButtonText));
+        OnPropertyChanged(nameof(CanDiscardChanges));
 
         ReplaceCollection(
             Groups,

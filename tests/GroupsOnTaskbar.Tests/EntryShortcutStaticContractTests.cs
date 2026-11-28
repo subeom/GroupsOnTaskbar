@@ -368,18 +368,28 @@ public sealed class EntryShortcutStaticContractTests
             viewModelSource,
             StringComparison.Ordinal);
         Assert.Contains(
+            "_session.Rebase(savedConfiguration);",
+            viewModelSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "HasCommittedSave && !HasPendingChanges",
+            viewModelSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "HasCommittedSave = true;",
             viewModelSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "if (!ViewModel.HasCommittedSave)\n"
+            "if (!ViewModel.HasCommittedSave\n"
+            + "            || ViewModel.HasPendingChanges)\n"
             + "        {\n"
             + "            ViewModel.Cancel();\n"
             + "        }",
             windowSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "if (!window.ViewModel.HasCommittedSave)\n"
+            "if (!window.ViewModel.HasCommittedSave\n"
+            + "            || window.ViewModel.HasPendingChanges)\n"
             + "        {\n"
             + "            window.ViewModel.Cancel();\n"
             + "        }",
@@ -582,7 +592,19 @@ public sealed class EntryShortcutStaticContractTests
             appSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "LauncherPresentationBuilder.Create(\n                    configuration,\n                    preferredGroupId)",
+            "LauncherPresentationBuilder.Create(\n                    configuration,\n                    preferredGroupId,\n                    requestedGroupId: requestedGroupId)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "requestedGroupId: requestedGroupId",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "presentation.MissingRequestedGroupId",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"Group not found\"",
             appSource,
             StringComparison.Ordinal);
     }

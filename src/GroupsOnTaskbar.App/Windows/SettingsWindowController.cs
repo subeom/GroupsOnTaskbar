@@ -98,7 +98,8 @@ public sealed class SettingsWindowController
             return;
         }
 
-        if (!window.ViewModel.HasCommittedSave)
+        if (!window.ViewModel.HasCommittedSave
+            || window.ViewModel.HasPendingChanges)
         {
             window.ViewModel.Cancel();
         }

@@ -10,6 +10,7 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
 
     private readonly ShortcutIconService _shortcutIconService = shortcutIconService;
     private GroupViewModel? _selectedGroup;
+    private Guid? _missingRequestedGroupId;
 
     public ObservableCollection<GroupViewModel> Groups { get; } = [];
 
@@ -35,6 +36,21 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
 
     public ObservableCollection<ShortcutViewModel> VisibleShortcuts => SelectedGroup?.Shortcuts ?? EmptyShortcuts;
 
+    public Guid? MissingRequestedGroupId
+    {
+        get => _missingRequestedGroupId;
+        private set
+        {
+            if (SetProperty(ref _missingRequestedGroupId, value))
+            {
+                OnPropertyChanged(nameof(IsMissingRequestedGroup));
+            }
+        }
+    }
+
+    public bool IsMissingRequestedGroup =>
+        MissingRequestedGroupId is not null;
+
     public async Task LoadAsync(LauncherPresentation presentation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(presentation);
@@ -57,6 +73,7 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
         }
 
         SelectedGroup = Groups.FirstOrDefault(group => group.Id == presentation.SelectedGroupId);
+        MissingRequestedGroupId = presentation.MissingRequestedGroupId;
 
         var iconTasks = groupViewModels
             .SelectMany(group => group.Shortcuts)

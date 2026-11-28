@@ -222,6 +222,37 @@ public sealed class LauncherPresentationBuilderTests
     }
 
     [Fact]
+    public void Create_WhenRequestedGroupIsMissing_DoesNotFallback()
+    {
+        var requestedId = Guid.Parse(
+            "99999999-9999-9999-9999-999999999999");
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(
+                    Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                    "Unrelated",
+                    0,
+                    [])
+            ]);
+
+        var presentation = LauncherPresentationBuilder.Create(
+            configuration,
+            previousSelectedGroupId: configuration.Groups[0].Id,
+            fileExists: _ => true,
+            requestedGroupId: requestedId);
+
+        Assert.Single(presentation.Groups);
+        Assert.Null(presentation.SelectedGroupId);
+        Assert.Equal(
+            requestedId,
+            presentation.MissingRequestedGroupId);
+        Assert.True(presentation.IsMissingRequestedGroup);
+        Assert.False(presentation.HasShortcuts);
+        Assert.Null(presentation.SelectedGroup);
+    }
+
+    [Fact]
     public void Create_WhenPreviousSelectionIsMissing_FallsBackToFirstOrderedGroup()
     {
         var firstGroupId = Guid.Parse("10000000-0000-0000-0000-000000000001");

@@ -376,6 +376,27 @@ public sealed class SettingsSessionTests
         Assert.Equal("Original", session.Snapshot.Groups[0].Name);
     }
 
+    [Fact]
+    public void Rebase_UpdatesCommittedBaselineForLaterCancel()
+    {
+        var original = CreateConfiguration("Original");
+        var store = new FakeGroupStore();
+        var session = CreateSession(original, store);
+        Assert.NotNull(session.AddGroup("Committed"));
+        var committed = session.Snapshot;
+
+        Assert.True(session.HasPendingChanges);
+        session.Rebase(committed);
+
+        Assert.False(session.HasPendingChanges);
+        Assert.Equal(committed, session.CommittedConfiguration);
+        Assert.NotNull(session.AddGroup("Later"));
+        Assert.True(session.HasPendingChanges);
+        session.Cancel();
+        Assert.False(session.HasPendingChanges);
+        Assert.Equal(committed, session.Snapshot);
+    }
+
     private static SettingsSession CreateSession(LauncherConfiguration configuration, FakeGroupStore? store = null)
     {
         return new SettingsSession(configuration, store ?? new FakeGroupStore(), _ => true);
