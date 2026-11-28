@@ -105,7 +105,9 @@ public sealed class JsonGroupStore : IGroupStore
         {
             try
             {
-                await RecoverInterruptedResetAsync(cancellationToken)
+                await RecoverInterruptedResetAsync(
+                    cancellationToken,
+                    tolerateJournalCleanupFailure: true)
                     .ConfigureAwait(false);
             }
             catch (IOException exception)
@@ -317,6 +319,10 @@ public sealed class JsonGroupStore : IGroupStore
             .ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
+        await RecoverInterruptedResetAsync(
+            cancellationToken,
+            tolerateJournalCleanupFailure: false)
+            .ConfigureAwait(false);
 
         byte[] originalBytes;
         try
@@ -576,7 +582,8 @@ public sealed class JsonGroupStore : IGroupStore
     }
 
     private async Task RecoverInterruptedResetAsync(
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool tolerateJournalCleanupFailure)
     {
         if (!FileOrDirectoryExists(_resetJournalPath))
         {
@@ -585,7 +592,15 @@ public sealed class JsonGroupStore : IGroupStore
 
         if (FileOrDirectoryExists(_settingsPath))
         {
-            TryDeleteResetJournal();
+            if (tolerateJournalCleanupFailure)
+            {
+                TryDeleteResetJournal();
+            }
+            else
+            {
+                DeleteResetJournal();
+            }
+
             return;
         }
 
@@ -650,7 +665,7 @@ public sealed class JsonGroupStore : IGroupStore
                 backupPath,
                 _resetJournalPath,
                 cancellationToken,
-                journalCleanupBestEffort: true).ConfigureAwait(false);
+                tolerateJournalCleanupFailure).ConfigureAwait(false);
             return;
         }
 
@@ -689,7 +704,14 @@ public sealed class JsonGroupStore : IGroupStore
                 exception);
         }
 
-        TryDeleteResetJournal();
+        if (tolerateJournalCleanupFailure)
+        {
+            TryDeleteResetJournal();
+        }
+        else
+        {
+            DeleteResetJournal();
+        }
     }
 
     private async Task RestoreAfterFailedDisplacementAsync(
@@ -697,13 +719,13 @@ public sealed class JsonGroupStore : IGroupStore
         string backupPath,
         string journalPath,
         CancellationToken cancellationToken,
-        bool journalCleanupBestEffort = false)
+        bool tolerateJournalCleanupFailure = false)
     {
         if (Directory.Exists(_settingsPath))
         {
             DeleteResetJournalAfterRestore(
                 journalPath,
-                journalCleanupBestEffort);
+                tolerateJournalCleanupFailure);
             return;
         }
 
@@ -733,7 +755,7 @@ public sealed class JsonGroupStore : IGroupStore
             {
                 DeleteResetJournalAfterRestore(
                     journalPath,
-                    journalCleanupBestEffort);
+                    tolerateJournalCleanupFailure);
                 throw new ConfigurationSourceChangedException(
                     _settingsPath,
                     exception);
@@ -744,7 +766,7 @@ public sealed class JsonGroupStore : IGroupStore
         {
             DeleteResetJournalAfterRestore(
                 journalPath,
-                journalCleanupBestEffort);
+                tolerateJournalCleanupFailure);
             if (!existingBytes.AsSpan().SequenceEqual(expectedBytes))
             {
                 throw new ConfigurationSourceChangedException(_settingsPath);
@@ -791,7 +813,7 @@ public sealed class JsonGroupStore : IGroupStore
             {
                 DeleteResetJournalAfterRestore(
                     journalPath,
-                    journalCleanupBestEffort);
+                    tolerateJournalCleanupFailure);
                 throw new ConfigurationSourceChangedException(
                     _settingsPath,
                     exception);
@@ -802,7 +824,7 @@ public sealed class JsonGroupStore : IGroupStore
 
         DeleteResetJournalAfterRestore(
             journalPath,
-            journalCleanupBestEffort);
+            tolerateJournalCleanupFailure);
     }
 
     private (string DisplacedPath, string BackupPath) ValidateResetJournal(
@@ -908,10 +930,11 @@ public sealed class JsonGroupStore : IGroupStore
         }
     }
 
-    private static void DeleteResetJournal(string journalPath)
+    private void DeleteResetJournal(string journalPath)
     {
         try
         {
+            _testHooks?.BeforeDeleteResetJournal?.Invoke(journalPath);
             File.Delete(journalPath);
         }
         catch (Exception exception) when (
@@ -925,9 +948,9 @@ public sealed class JsonGroupStore : IGroupStore
 
     private void DeleteResetJournalAfterRestore(
         string journalPath,
-        bool bestEffort)
+        bool tolerateJournalCleanupFailure)
     {
-        if (bestEffort)
+        if (tolerateJournalCleanupFailure)
         {
             TryDeleteResetJournal(journalPath);
             return;
