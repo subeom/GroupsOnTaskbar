@@ -6,44 +6,6 @@ namespace GroupsOnTaskbar.Core.Configuration;
 
 public static class V1ConfigurationMigrator
 {
-    private const int MaximumEntryFileNameLength = 255;
-    private static readonly char[] InvalidFileNameCharacters =
-        ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-    private static readonly string[] ReservedWindowsDeviceStems =
-    [
-        "CON",
-        "PRN",
-        "AUX",
-        "NUL",
-        "CLOCK$",
-        "CONIN$",
-        "CONOUT$",
-        "COM1",
-        "COM2",
-        "COM3",
-        "COM4",
-        "COM5",
-        "COM6",
-        "COM7",
-        "COM8",
-        "COM9",
-        "COM¹",
-        "COM²",
-        "COM³",
-        "LPT1",
-        "LPT2",
-        "LPT3",
-        "LPT4",
-        "LPT5",
-        "LPT6",
-        "LPT7",
-        "LPT8",
-        "LPT9",
-        "LPT¹",
-        "LPT²",
-        "LPT³"
-    ];
-
     public static LauncherConfiguration Migrate(
         LegacyLauncherConfiguration legacyConfiguration)
     {
@@ -128,11 +90,31 @@ public static class V1ConfigurationMigrator
                     new TargetPlatformBindings(binding, null));
             }
 
+            string entryFileName;
+            try
+            {
+                entryFileName = EntryFileNamePolicy.CreateFileName(
+                    group.Id,
+                    group.Name,
+                    usedEntryFileNames);
+            }
+            catch (ArgumentException)
+            {
+                throw InvalidLegacyConfiguration(
+                    $"groups[{groupIndex}].id: The group id is required.");
+            }
+            catch (InvalidOperationException)
+            {
+                throw InvalidLegacyConfiguration(
+                    "groups: Migrated entry filenames must be unique.");
+            }
+
+            usedEntryFileNames.Add(entryFileName);
             migratedGroups[groupIndex] = new AppGroup(
                 group.Id,
                 group.Name,
                 group.SortOrder,
-                CreateEntryFileName(group, usedEntryFileNames),
+                entryFileName,
                 shortcuts,
                 GroupIconAppearance.Default);
         }
@@ -154,79 +136,6 @@ public static class V1ConfigurationMigrator
         }
 
         return normalized;
-    }
-
-    private static string CreateEntryFileName(
-        LegacyAppGroup group,
-        ISet<string> usedEntryFileNames)
-    {
-        var sanitizedName = SanitizeName(group.Name);
-        var shortGuid = group.Id.ToString("N")[..8];
-        var entryFileName = BuildEntryFileName(sanitizedName, shortGuid);
-
-        if (!usedEntryFileNames.Add(entryFileName))
-        {
-            entryFileName = BuildEntryFileName(sanitizedName, group.Id.ToString("N"));
-            if (!usedEntryFileNames.Add(entryFileName))
-            {
-                throw InvalidLegacyConfiguration(
-                    "groups: Migrated entry filenames must be unique.");
-            }
-        }
-
-        return entryFileName;
-    }
-
-    private static string SanitizeName(string name)
-    {
-        if (name is null)
-        {
-            return "Taskbar Group";
-        }
-
-        var sanitized = new string(
-            name.Trim()
-                .Select(character =>
-                    char.IsControl(character)
-                    || InvalidFileNameCharacters.Contains(character)
-                        ? '_'
-                        : character)
-                .ToArray())
-            .TrimEnd(' ', '.');
-
-        if (string.IsNullOrWhiteSpace(sanitized))
-        {
-            return "Taskbar Group";
-        }
-
-        return HasReservedWindowsDeviceStem(sanitized)
-            ? $"Taskbar Group-{sanitized}"
-            : sanitized;
-    }
-
-    private static bool HasReservedWindowsDeviceStem(string name)
-    {
-        var firstDotIndex = name.IndexOf('.');
-        var stem = firstDotIndex >= 0 ? name[..firstDotIndex] : name;
-        stem = stem.TrimEnd(' ', '.');
-        return ReservedWindowsDeviceStems.Contains(stem, StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static string BuildEntryFileName(string name, string id)
-    {
-        const string extension = ".lnk";
-        var suffix = $"-{id}{extension}";
-        var maximumNameLength = MaximumEntryFileNameLength - suffix.Length;
-        var truncatedName = name.Length <= maximumNameLength
-            ? name
-            : name[..maximumNameLength].TrimEnd(' ', '.');
-
-        if (string.IsNullOrWhiteSpace(truncatedName))
-        {
-            truncatedName = "Taskbar Group";
-        }
-
-        return $"{truncatedName}{suffix}";
     }
 
     private static ArgumentException InvalidLegacyConfiguration(string message)

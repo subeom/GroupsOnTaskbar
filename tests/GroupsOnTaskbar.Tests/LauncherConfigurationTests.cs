@@ -73,7 +73,7 @@ public sealed class LauncherConfigurationTests
     }
 
     [Fact]
-    public void Compatibility_group_constructor_uses_full_id_for_generated_entry_filename()
+    public void Compatibility_group_constructor_uses_display_name_and_short_id()
     {
         var firstId = Guid.Parse("12345678-0000-0000-0000-000000000001");
         var secondId = Guid.Parse("12345678-0000-0000-0000-000000000002");
@@ -81,8 +81,8 @@ public sealed class LauncherConfigurationTests
         var first = new AppGroup(firstId, "First", 0, []);
         var second = new AppGroup(secondId, "Second", 1, []);
 
-        Assert.Equal($"Taskbar Group-{firstId:N}.lnk", first.EntryFileName);
-        Assert.Equal($"Taskbar Group-{secondId:N}.lnk", second.EntryFileName);
+        Assert.Equal("First-12345678.lnk", first.EntryFileName);
+        Assert.Equal("Second-12345678.lnk", second.EntryFileName);
         Assert.NotEqual(first.EntryFileName, second.EntryFileName);
     }
 

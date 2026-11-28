@@ -54,15 +54,43 @@ public sealed class ConfigurationEditorTests
     }
 
     [Fact]
-    public void AddGroup_UsesTheFullGeneratedIdInTheEntryFileName()
+    public void AddGroup_UsesDisplayNameAndShortGeneratedIdInTheEntryFileName()
     {
         var editor = CreateEditor();
 
         var groupId = editor.AddGroup("Utilities");
 
+        var group = Assert.Single(editor.Snapshot.Groups);
         Assert.Equal(
-            $"Taskbar Group-{groupId:N}.lnk",
-            Assert.Single(editor.Snapshot.Groups).EntryFileName);
+            $"Utilities-{groupId.ToString("N")[..8]}.lnk",
+            group.EntryFileName);
+        Assert.Equal("Utilities", group.Name);
+        AssertValid(editor);
+    }
+
+    [Fact]
+    public void AddGroup_UsesFullIdWhenItsShortFileNameIsOccupied()
+    {
+        var existingId = Guid.Parse("0f8fad5b-1111-1111-1111-111111111111");
+        var addedId = Guid.Parse("0f8fad5b-ffff-ffff-ffff-ffffffffffff");
+        var editor = new ConfigurationEditor(
+            new LauncherConfiguration(
+                LauncherConfiguration.CurrentSchemaVersion,
+                [CreateGroup(existingId, "Work", 0)]),
+            _ => true,
+            () => addedId);
+
+        var actualId = editor.AddGroup("work");
+
+        var added = editor.Snapshot.Groups[1];
+        Assert.Equal(addedId, actualId);
+        Assert.Equal("work", added.Name);
+        Assert.Equal($"work-{addedId:N}.lnk", added.EntryFileName);
+        Assert.Equal(
+            2,
+            new HashSet<string>(
+                editor.Snapshot.Groups.Select(group => group.EntryFileName),
+                StringComparer.OrdinalIgnoreCase).Count);
         AssertValid(editor);
     }
 

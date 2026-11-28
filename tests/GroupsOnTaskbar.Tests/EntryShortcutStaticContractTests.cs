@@ -44,8 +44,170 @@ public sealed class EntryShortcutStaticContractTests
                 combinedSource,
                 StringComparison.Ordinal));
         Assert.Matches(
+            @"\[Guid\(\s*""886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99""\s*\)\]",
+            nativeSource);
+        Assert.Matches(
             @"PKEY_AppUserModel_ID\s*=\s*new\([\s\S]*?9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3[\s\S]*?,\s*5\);",
             nativeSource);
+    }
+
+    [Fact]
+    public void Entry_shortcut_filename_policy_has_one_Core_production_path()
+    {
+        var policySource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.Core",
+            "Paths",
+            "EntryFileNamePolicy.cs"));
+        var groupSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.Core",
+            "Models",
+            "LauncherConfiguration.cs"));
+        var editorSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.Core",
+            "Configuration",
+            "ConfigurationEditor.cs"));
+        var migratorSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.Core",
+            "Configuration",
+            "V1ConfigurationMigrator.cs"));
+        var appPathsSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutPaths.cs"));
+
+        Assert.All(
+            ["CLOCK$", "CONIN$", "CONOUT$", "COM¹", "LPT³"],
+            reservedName => Assert.Contains(
+                reservedName,
+                policySource,
+                StringComparison.Ordinal));
+        Assert.Matches(
+            @"MaximumFileNameLength\s*=\s*255",
+            policySource);
+        Assert.Contains(
+            "char.IsControl",
+            policySource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "EntryFileNamePolicy.CreateFileName",
+            groupSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "EntryFileNamePolicy.CreateFileName",
+            editorSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "EntryFileNamePolicy.CreateFileName",
+            migratorSource,
+            StringComparison.Ordinal);
+        Assert.Matches(
+            @"CreateFileName\([^)]*\)[\s\S]*?EntryFileNamePolicy\.CreateFileName",
+            appPathsSource);
+        Assert.Matches(
+            @"IsValidFileName\([^)]*\)[\s\S]*?EntryFileNamePolicy\.IsValidFileName",
+            appPathsSource);
+        Assert.DoesNotContain(
+            "private static string SanitizeName",
+            migratorSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Entry_shortcut_runtime_and_settings_use_installed_executable()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutService.cs"));
+        var settingsSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Windows",
+            "SettingsWindowController.cs"));
+        var pathsSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutPaths.cs"));
+
+        Assert.Contains(
+            "TryGetDefaultRuntimeExecutablePath()",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"GroupsOnTaskbar.App.exe\"",
+            pathsSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "Environment.ProcessPath",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Matches(
+            @"new EntryShortcutService\(\s*iconPath:",
+            settingsSource);
+        Assert.DoesNotContain(
+            "Environment.ProcessPath",
+            settingsSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Entry_shortcut_publish_has_verified_atomic_rollback_hooks()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutService.cs"));
+        var projectSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "GroupsOnTaskbar.App.csproj"));
+        var finalInspection = serviceSource.IndexOf(
+            "BeforeFinalVerification",
+            StringComparison.Ordinal);
+        var rollbackCopy = serviceSource.IndexOf(
+            "File.Copy(",
+            StringComparison.Ordinal);
+        var publish = serviceSource.IndexOf(
+            "File.Move(",
+            StringComparison.Ordinal);
+        var rollbackCleanup = serviceSource.IndexOf(
+            "TryDeleteTemporaryFile(rollbackPath)",
+            StringComparison.Ordinal);
+
+        Assert.Contains(
+            "BeforeRollbackMove",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "File.Copy(",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "File.Move(rollbackPath",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "new AggregateException",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.True(finalInspection >= 0);
+        Assert.True(
+            rollbackCopy >= 0
+            && rollbackCopy < publish
+            && publish < finalInspection
+            && finalInspection < rollbackCleanup);
+        Assert.Contains(
+            "InternalsVisibleTo Include=\"GroupsOnTaskbar.Windows.Tests\"",
+            projectSource,
+            StringComparison.Ordinal);
     }
 
     [Fact]

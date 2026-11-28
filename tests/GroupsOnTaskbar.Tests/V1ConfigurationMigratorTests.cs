@@ -164,20 +164,26 @@ public sealed class V1ConfigurationMigratorTests
         Assert.Empty(ConfigurationValidator.Validate(migrated));
     }
 
-    [Fact]
-    public void Migrate_WithReservedWindowsNamePrefix_CreatesValidEntryFileName()
+    [Theory]
+    [InlineData("CON.settings", "Taskbar Group-CON.settings")]
+    [InlineData("CLOCK$", "Taskbar Group-CLOCK$")]
+    [InlineData("CONIN$.settings", "Taskbar Group-CONIN$.settings")]
+    [InlineData("CONOUT$", "Taskbar Group-CONOUT$")]
+    public void Migrate_WithReservedWindowsNamePrefix_CreatesValidEntryFileName(
+        string groupName,
+        string sanitizedName)
     {
         var groupId = Guid.Parse("20000000-0000-0000-0000-000000000001");
         var legacy = new LegacyLauncherConfiguration(
             LegacyLauncherConfiguration.SchemaVersionOne,
             [
-                new LegacyAppGroup(groupId, "CON.settings", 0, [])
+                new LegacyAppGroup(groupId, groupName, 0, [])
             ]);
 
         var migrated = V1ConfigurationMigrator.Migrate(legacy);
         var entryFileName = Assert.Single(migrated.Groups).EntryFileName;
 
-        Assert.Equal("Taskbar Group-CON.settings-20000000.lnk", entryFileName);
+        Assert.Equal($"{sanitizedName}-20000000.lnk", entryFileName);
         Assert.Empty(ConfigurationValidator.Validate(migrated));
     }
 

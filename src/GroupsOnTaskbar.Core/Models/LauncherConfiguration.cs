@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.Core.Models;
 
@@ -73,7 +74,7 @@ public sealed record AppGroup(
             Id,
             Name,
             SortOrder,
-            $"Taskbar Group-{Id.ToString("N")}.lnk",
+            EntryFileNamePolicy.CreateFileName(Id, Name),
             Shortcuts,
             GroupIconAppearance.Default)
     {

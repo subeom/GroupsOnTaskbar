@@ -117,6 +117,130 @@ public sealed class EntryShortcutServiceTests
         Assert.Empty(Directory.GetFiles(
             files.Root,
             $"*.{EntryShortcutService.TemporaryLinkExtension}"));
+        Assert.Empty(Directory.GetFiles(
+            files.Root,
+            $"*.{EntryShortcutService.RollbackLinkExtension}"));
+    }
+
+    [Fact]
+    public void CreateOrUpdate_FinalVerificationFailureRestoresExistingShortcut()
+    {
+        using var files = new TestFiles();
+        var original = CreateGroup(GroupId, "Original");
+        var replacement = CreateGroup(GroupId, "Replacement");
+        var outputPath = Path.Combine(files.Root, original.EntryFileName);
+        var service = CreateService(files);
+        Assert.True(service.CreateOrUpdate(
+            outputPath,
+            files.ExecutablePath,
+            original,
+            files.IconPath).IsSuccess);
+        var originalBytes = File.ReadAllBytes(outputPath);
+        var mismatchPath = Path.Combine(files.Root, "mismatch.lnk");
+        Assert.True(service.CreateOrUpdate(
+            mismatchPath,
+            files.ExecutablePath,
+            CreateGroup(
+                Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                "Mismatch"),
+            files.IconPath).IsSuccess);
+        var mutatingService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeFinalVerification = path => File.Copy(
+                    mismatchPath,
+                    path,
+                    overwrite: true)
+            });
+
+        var result = mutatingService.CreateOrUpdate(
+            outputPath,
+            files.ExecutablePath,
+            replacement,
+            files.IconPath);
+        var restored = service.Inspect(outputPath);
+
+        Assert.Equal(EntryShortcutSyncStatus.RepairRequired, result.Status);
+        Assert.Equal(originalBytes, File.ReadAllBytes(outputPath));
+        Assert.Equal(files.ExecutablePath, restored.TargetPath);
+        Assert.Equal($"--group {original.Id:D}", restored.Arguments);
+        Assert.Equal(GroupAumid.For(original.Id), restored.AppUserModelId);
+        Assert.Equal(original.Name, restored.Description);
+        Assert.Empty(Directory.GetFiles(
+            files.Root,
+            $"*.{EntryShortcutService.RollbackLinkExtension}"));
+    }
+
+    [Fact]
+    public void CreateOrUpdate_FinalVerificationFailureDeletesNewShortcutWithoutOriginal()
+    {
+        using var files = new TestFiles();
+        var group = CreateGroup(GroupId, "Work");
+        var outputPath = Path.Combine(files.Root, group.EntryFileName);
+        var service = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeFinalVerification = path =>
+                    File.WriteAllText(path, "corrupted after publish")
+            });
+
+        var result = service.CreateOrUpdate(
+            outputPath,
+            files.ExecutablePath,
+            group,
+            files.IconPath);
+
+        Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
+        Assert.False(File.Exists(outputPath));
+    }
+
+    [Fact]
+    public void CreateOrUpdate_RollbackFailureReturnsAggregateAndPreservesCopy()
+    {
+        using var files = new TestFiles();
+        var original = CreateGroup(GroupId, "Original");
+        var replacement = CreateGroup(GroupId, "Replacement");
+        var outputPath = Path.Combine(files.Root, original.EntryFileName);
+        var service = CreateService(files);
+        Assert.True(service.CreateOrUpdate(
+            outputPath,
+            files.ExecutablePath,
+            original,
+            files.IconPath).IsSuccess);
+        var originalBytes = File.ReadAllBytes(outputPath);
+        var failingService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeFinalVerification = path =>
+                    File.WriteAllText(path, "corrupted after publish"),
+                BeforeRollbackMove = (_, _) =>
+                    throw new IOException("simulated rollback failure")
+            });
+
+        var result = failingService.CreateOrUpdate(
+            outputPath,
+            files.ExecutablePath,
+            replacement,
+            files.IconPath);
+        var rollbackPath = Assert.Single(Directory.GetFiles(
+            files.Root,
+            $"*.{EntryShortcutService.RollbackLinkExtension}"));
+        var rollbackInspection = service.Inspect(rollbackPath);
+
+        Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
+        Assert.Equal("AggregateException", result.ExceptionType);
+        Assert.Contains(
+            "rollback",
+            result.SafeMessage!,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(files.ExecutablePath, rollbackInspection.TargetPath);
+        Assert.Equal($"--group {original.Id:D}", rollbackInspection.Arguments);
+        Assert.Equal(GroupAumid.For(original.Id), rollbackInspection.AppUserModelId);
+        Assert.Equal(original.Name, rollbackInspection.Description);
+        Assert.Equal(originalBytes, File.ReadAllBytes(rollbackPath));
     }
 
     [Fact]
@@ -230,6 +354,20 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void Constructor_UsesInstalledRuntimeExecutableByDefault()
+    {
+        using var files = new TestFiles();
+        var service = new EntryShortcutService(
+            iconPath: files.IconPath,
+            startFolderPath: files.Root);
+
+        Assert.Equal(
+            EntryShortcutPaths.GetDefaultRuntimeExecutablePath(),
+            service.ExecutablePath);
+        Assert.NotEqual(Environment.ProcessPath, service.ExecutablePath);
+    }
+
+    [Fact]
     public void MissingStartEnvironmentReturnsTypedFailureAtSynchronization()
     {
         using var files = new TestFiles();
@@ -298,11 +436,19 @@ public sealed class EntryShortcutServiceTests
             Path.Combine(files.Root, EntryShortcutPaths.ManagerFileName)));
     }
 
-    private static EntryShortcutService CreateService(TestFiles files)
-        => new(
-            files.ExecutablePath,
-            files.IconPath,
-            files.Root);
+    private static EntryShortcutService CreateService(
+        TestFiles files,
+        EntryShortcutServiceTestHooks? testHooks = null)
+        => testHooks is null
+            ? new(
+                files.ExecutablePath,
+                files.IconPath,
+                files.Root)
+            : new(
+                files.ExecutablePath,
+                files.IconPath,
+                files.Root,
+                testHooks);
 
     private static AppGroup CreateGroup(Guid id, string name)
         => new(

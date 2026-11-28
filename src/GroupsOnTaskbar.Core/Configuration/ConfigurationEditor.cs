@@ -7,12 +7,24 @@ namespace GroupsOnTaskbar.Core.Configuration;
 public sealed class ConfigurationEditor
 {
     private readonly Func<string, bool> _fileExists;
+    private readonly Func<Guid> _newGroupId;
     private readonly LauncherConfiguration _configuration;
     private AppGroup[] _groups;
 
-    public ConfigurationEditor(LauncherConfiguration configuration, Func<string, bool>? fileExists = null)
+    public ConfigurationEditor(
+        LauncherConfiguration configuration,
+        Func<string, bool>? fileExists = null)
+        : this(configuration, fileExists, Guid.NewGuid)
+    {
+    }
+
+    internal ConfigurationEditor(
+        LauncherConfiguration configuration,
+        Func<string, bool>? fileExists,
+        Func<Guid> newGroupId)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(newGroupId);
 
         var issues = ConfigurationValidator.Validate(configuration);
         if (issues.Count > 0)
@@ -28,6 +40,7 @@ public sealed class ConfigurationEditor
             FeatureContractVersions = [.. configuration.FeatureContractVersions]
         };
         _fileExists = fileExists ?? File.Exists;
+        _newGroupId = newGroupId;
         _groups = CloneGroups(_configuration.Groups);
     }
 
@@ -39,9 +52,23 @@ public sealed class ConfigurationEditor
 
     public Guid AddGroup(string name)
     {
-        var groupId = Guid.NewGuid();
         var trimmedName = ValidateAndTrimName(name, ConfigurationValidator.MaximumGroupNameLength, nameof(name), "group");
-        AppGroup[] updatedGroups = [.. _groups, new AppGroup(groupId, trimmedName, 0, [])];
+        var groupId = _newGroupId();
+        var entryFileName = EntryFileNamePolicy.CreateFileName(
+            groupId,
+            trimmedName,
+            _groups.Select(group => group.EntryFileName));
+        AppGroup[] updatedGroups =
+        [
+            .. _groups,
+            new AppGroup(
+                groupId,
+                trimmedName,
+                0,
+                entryFileName,
+                [],
+                GroupIconAppearance.Default)
+        ];
         _groups = NormalizeGroups(updatedGroups);
         return groupId;
     }

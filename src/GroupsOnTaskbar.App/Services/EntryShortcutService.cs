@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.Core.Activation;
@@ -9,6 +10,7 @@ namespace GroupsOnTaskbar.App.Services;
 public sealed class EntryShortcutService : IEntryShortcutSyncService
 {
     internal const string TemporaryLinkExtension = "tmp.lnk";
+    internal const string RollbackLinkExtension = "rollback.lnk";
 
     private const int StringBufferCapacity = 32768;
     private const uint SlgpRawPath = 0x4;
@@ -18,15 +20,28 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
     private readonly string? _executablePath;
     private readonly string? _iconPath;
     private readonly string? _startFolderPath;
+    private readonly EntryShortcutServiceTestHooks? _testHooks;
 
     public EntryShortcutService(
         string? executablePath = null,
         string? iconPath = null,
         string? startFolderPath = null)
+        : this(
+            executablePath,
+            iconPath,
+            startFolderPath,
+            testHooks: null)
+    {
+    }
+
+    internal EntryShortcutService(
+        string? executablePath,
+        string? iconPath,
+        string? startFolderPath,
+        EntryShortcutServiceTestHooks? testHooks)
     {
         _executablePath = NormalizeOptionalPath(
             executablePath
-            ?? Environment.ProcessPath
             ?? TryGetDefaultRuntimeExecutablePath());
         _iconPath = NormalizeOptionalPath(
             iconPath
@@ -37,6 +52,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         _startFolderPath = NormalizeOptionalPath(
             startFolderPath
             ?? TryGetDefaultStartFolderPath());
+        _testHooks = testHooks;
     }
 
     public string ExecutablePath => _executablePath ?? string.Empty;
@@ -276,6 +292,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         var normalizedExecutablePath = NormalizeOptionalPath(executablePath);
         var normalizedIconPath = NormalizeOptionalPath(iconPath);
         string? temporaryPath = null;
+        string? rollbackPath = null;
 
         if (normalizedExecutablePath is null
             || !IsExecutable(normalizedExecutablePath))
@@ -344,19 +361,72 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                     "Windows created a Start shortcut that did not match the entry contract.");
             }
 
+            if (existed)
+            {
+                rollbackPath = Path.Combine(
+                    outputDirectory,
+                    $".entry-shortcut-{Guid.NewGuid():N}.{RollbackLinkExtension}");
+                File.Copy(normalizedOutputPath, rollbackPath);
+            }
+
             File.Move(
                 temporaryPath,
                 normalizedOutputPath,
                 overwrite: true);
             temporaryPath = null;
 
-            if (!Inspect(normalizedOutputPath).Matches(expected))
+            try
             {
-                return EntryShortcutSyncResult.RepairRequired(
+                _testHooks?.BeforeFinalVerification?.Invoke(
+                    normalizedOutputPath);
+                if (!Inspect(normalizedOutputPath).Matches(expected))
+                {
+                    var verificationFailure = new InvalidOperationException(
+                        "The installed Start shortcut did not match the entry contract.");
+                    var rollbackFailure = RollbackPublishedFile(
+                        normalizedOutputPath,
+                        existed,
+                        rollbackPath);
+                    if (rollbackFailure is not null)
+                    {
+                        return CreateRollbackFailureResult(
+                            normalizedOutputPath,
+                            verificationFailure,
+                            rollbackFailure);
+                    }
+
+                    return EntryShortcutSyncResult.RepairRequired(
+                        normalizedOutputPath,
+                        "The installed Start shortcut did not match the entry contract.",
+                        verificationFailure);
+                }
+            }
+            catch (Exception exception)
+            {
+                var rollbackFailure = RollbackPublishedFile(
                     normalizedOutputPath,
-                    "The installed Start shortcut did not match the entry contract.");
+                    existed,
+                    rollbackPath);
+                if (rollbackFailure is not null)
+                {
+                    return CreateRollbackFailureResult(
+                        normalizedOutputPath,
+                        exception,
+                        rollbackFailure);
+                }
+
+                if (!IsKnownShortcutException(exception))
+                {
+                    ExceptionDispatchInfo.Capture(exception).Throw();
+                    throw;
+                }
+
+                return EntryShortcutSyncResult.Failed(
+                    normalizedOutputPath,
+                    exception);
             }
 
+            TryDeleteTemporaryFile(rollbackPath);
             return existed
                 ? EntryShortcutSyncResult.Updated(normalizedOutputPath)
                 : EntryShortcutSyncResult.Created(normalizedOutputPath);
@@ -391,6 +461,58 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             TryDeleteTemporaryFile(temporaryPath);
         }
     }
+
+    private Exception? RollbackPublishedFile(
+        string outputPath,
+        bool hadPreviousOutput,
+        string? rollbackPath)
+    {
+        try
+        {
+            if (!hadPreviousOutput)
+            {
+                File.Delete(outputPath);
+                return null;
+            }
+
+            if (rollbackPath is null)
+            {
+                throw new IOException(
+                    "The previous shortcut rollback copy is unavailable.");
+            }
+
+            _testHooks?.BeforeRollbackMove?.Invoke(
+                rollbackPath,
+                outputPath);
+            File.Move(rollbackPath, outputPath, overwrite: true);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
+    private static EntryShortcutSyncResult CreateRollbackFailureResult(
+        string outputPath,
+        Exception verificationFailure,
+        Exception rollbackFailure)
+    {
+        return EntryShortcutSyncResult.Failed(
+            outputPath,
+            new AggregateException(
+                "Start shortcut verification and rollback failed.",
+                verificationFailure,
+                rollbackFailure),
+            "Start shortcut verification failed and rollback recovery failed; "
+            + "the rollback copy was preserved when available.");
+    }
+
+    private static bool IsKnownShortcutException(Exception exception)
+        => exception is UnauthorizedAccessException
+            or FileNotFoundException
+            or IOException
+            or COMException;
 
     private static void WriteShortcut(
         string outputPath,
@@ -584,6 +706,13 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         string Description,
         string Arguments,
         string AppUserModelId);
+}
+
+internal sealed class EntryShortcutServiceTestHooks
+{
+    public Action<string>? BeforeFinalVerification { get; init; }
+
+    public Action<string, string>? BeforeRollbackMove { get; init; }
 }
 
 public readonly record struct EntryShortcutInspection(

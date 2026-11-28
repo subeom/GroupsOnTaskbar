@@ -8,43 +8,6 @@ public static class ConfigurationValidator
 {
     public const int MaximumGroupNameLength = 60;
     public const int MaximumShortcutNameLength = 100;
-    private const int MaximumEntryFileNameLength = 255;
-    private static readonly char[] InvalidEntryFileNameCharacters =
-        ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-    private static readonly string[] ReservedWindowsDeviceStems =
-    [
-        "CON",
-        "PRN",
-        "AUX",
-        "NUL",
-        "CLOCK$",
-        "CONIN$",
-        "CONOUT$",
-        "COM1",
-        "COM2",
-        "COM3",
-        "COM4",
-        "COM5",
-        "COM6",
-        "COM7",
-        "COM8",
-        "COM9",
-        "COM¹",
-        "COM²",
-        "COM³",
-        "LPT1",
-        "LPT2",
-        "LPT3",
-        "LPT4",
-        "LPT5",
-        "LPT6",
-        "LPT7",
-        "LPT8",
-        "LPT9",
-        "LPT¹",
-        "LPT²",
-        "LPT³"
-    ];
 
     public static IReadOnlyList<ValidationIssue> Validate(LauncherConfiguration configuration)
     {
@@ -226,15 +189,7 @@ public static class ConfigurationValidator
         string? entryFileName,
         ISet<string?> knownEntryFileNames)
     {
-        if (string.IsNullOrWhiteSpace(entryFileName)
-            || entryFileName == "."
-            || entryFileName == ".."
-            || !entryFileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-            || entryFileName.Length > MaximumEntryFileNameLength
-            || entryFileName[^1] is '.' or ' '
-            || entryFileName.IndexOfAny(InvalidEntryFileNameCharacters) >= 0
-            || entryFileName.Any(char.IsControl)
-            || HasReservedWindowsDeviceStem(entryFileName))
+        if (!EntryFileNamePolicy.IsValidFileName(entryFileName))
         {
             issues.Add(new ValidationIssue(
                 field,
@@ -247,21 +202,6 @@ public static class ConfigurationValidator
                 field,
                 "The entry filename is duplicated."));
         }
-    }
-
-    private static bool HasReservedWindowsDeviceStem(string entryFileName)
-    {
-        var stem = entryFileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-            ? entryFileName[..^".lnk".Length]
-            : entryFileName;
-        var firstDotIndex = stem.IndexOf('.');
-        if (firstDotIndex >= 0)
-        {
-            stem = stem[..firstDotIndex];
-        }
-
-        stem = stem.TrimEnd(' ', '.');
-        return ReservedWindowsDeviceStems.Contains(stem, StringComparer.OrdinalIgnoreCase);
     }
 
     private static void ValidatePlatformBindings(

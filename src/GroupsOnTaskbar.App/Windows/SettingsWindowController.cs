@@ -43,8 +43,7 @@ public sealed class SettingsWindowController
             var currentConfiguration = _getCurrentConfiguration();
             var session = new SettingsSession(currentConfiguration, _groupStore);
             var entryShortcutService = new EntryShortcutService(
-                Environment.ProcessPath,
-                Path.Combine(
+                iconPath: Path.Combine(
                     AppContext.BaseDirectory,
                     "Assets",
                     "AppIcon.ico"));
