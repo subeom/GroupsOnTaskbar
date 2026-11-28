@@ -41,6 +41,9 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.True(service.StageObservedUnpersistedConfiguration);
         Assert.True(service.SyncObservedPersistedConfiguration);
         Assert.False(viewModel.HasEntryShortcutSyncErrors);
+        Assert.True(viewModel.HasCommittedSave);
+        Assert.Equal("Close", viewModel.CancelButtonText);
+        Assert.False(viewModel.CanDiscardChanges);
         Assert.All(
             viewModel.LastEntryShortcutSyncResults,
             result => Assert.True(result.IsSuccess));
@@ -557,6 +560,87 @@ public sealed class SettingsViewModelShortcutSyncTests
             service.SyncCalls[1].Previous.Groups,
             group => group.Id == added.Id);
         Assert.False(viewModel.HasEntryShortcutSyncErrors);
+    }
+
+    [Fact]
+    public async Task Cancel_AfterCommittedSyncFailureDoesNotDiscardCommittedSave()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous);
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService
+        {
+            Result = EntryShortcutSyncResult.Failed(
+                @"C:\Start\Taskbar Groups\Manager.lnk",
+                new IOException("simulated sync failure"))
+        };
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Committed";
+        viewModel.AddGroup();
+        var saved = await viewModel.SaveAsync();
+        var committedName = Assert.Single(saved.Groups).Name;
+
+        viewModel.GroupNameInput = "Uncommitted edit";
+        viewModel.ApplyGroupName();
+        viewModel.Cancel();
+
+        Assert.Equal(
+            "Uncommitted edit",
+            Assert.Single(session.Snapshot.Groups).Name);
+        Assert.Equal(
+            committedName,
+            Assert.Single(store.PersistedConfiguration.Groups).Name);
+        Assert.True(viewModel.HasCommittedSave);
+        Assert.True(viewModel.HasEntryShortcutSyncErrors);
+    }
+
+    [Fact]
+    public void ReportEntryShortcutRepairs_PreservesStartupResults()
+    {
+        var viewModel = new SettingsViewModel(
+            new SettingsSession(
+                LauncherConfiguration.Empty,
+                new RecordingGroupStore(),
+                _ => true));
+        var failure = EntryShortcutSyncResult.Failed(
+            "entry-shortcut-deletions.json",
+            new IOException("startup repair"),
+            "A pending shortcut deletion could not be replayed.");
+
+        viewModel.ReportEntryShortcutRepairs([failure]);
+        viewModel.GroupNameInput = "Unsaved";
+        viewModel.AddGroup();
+
+        Assert.True(viewModel.HasEntryShortcutSyncErrors);
+        Assert.Single(viewModel.LastEntryShortcutSyncResults);
+        Assert.Contains(
+            "pending shortcut deletion",
+            viewModel.ErrorMessage,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SaveSuccess_ClearsStartupRepairResults()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous);
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService();
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.ReportEntryShortcutRepairs(
+        [
+            EntryShortcutSyncResult.Failed(
+                "entry-shortcut-deletions.json",
+                new IOException("startup repair"))
+        ]);
+
+        viewModel.GroupNameInput = "Saved";
+        viewModel.AddGroup();
+        await viewModel.SaveAsync();
+
+        Assert.False(viewModel.HasEntryShortcutSyncErrors);
+        Assert.Empty(viewModel.LastEntryShortcutSyncResults);
+        Assert.Null(viewModel.ErrorMessage);
     }
 
     private sealed class RecordingShortcutService

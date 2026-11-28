@@ -342,6 +342,93 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
+    public void Committed_Settings_cancel_closes_without_discarding()
+    {
+        var windowSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "SettingsWindow.xaml.cs"));
+        var controllerSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Windows",
+            "SettingsWindowController.cs"));
+        var xamlSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "SettingsWindow.xaml"));
+        var viewModelSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ViewModels",
+            "SettingsViewModel.cs"));
+
+        Assert.Contains(
+            "HasCommittedSave",
+            viewModelSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "HasCommittedSave = true;",
+            viewModelSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "if (!ViewModel.HasCommittedSave)\n"
+            + "        {\n"
+            + "            ViewModel.Cancel();\n"
+            + "        }",
+            windowSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "if (!window.ViewModel.HasCommittedSave)\n"
+            + "        {\n"
+            + "            window.ViewModel.Cancel();\n"
+            + "        }",
+            controllerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Content=\"{x:Bind ViewModel.CancelButtonText, Mode=OneWay}\"",
+            xamlSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Startup_entry_repairs_are_injected_into_Settings()
+    {
+        var appSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
+        var controllerSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Windows",
+            "SettingsWindowController.cs"));
+
+        Assert.Contains(
+            "_startupEntryRepairResults =\n"
+            + "                        reconcileResult.SyncResults",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "() => _startupEntryRepairResults",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "() => _startupEntryRepairResults = []",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "viewModel.ReportEntryShortcutRepairs(\n"
+            + "                _getStartupEntryRepairResults());",
+            controllerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_clearStartupEntryRepairResults();",
+            controllerSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Entry_shortcut_sync_uses_a_file_lease_and_non_link_artifacts()
     {
         var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
@@ -466,6 +553,36 @@ public sealed class EntryShortcutStaticContractTests
             && reconcile < presentation);
         Assert.Contains(
             "Entry shortcut startup reconciliation requires repair.",
+            appSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void App_routes_initial_and_broker_group_ids_to_presentation()
+    {
+        var appSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
+
+        Assert.Contains(
+            "ToggleLauncherAsync(\n                AppRuntimeContext.Options.GroupId)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "ToggleLauncherAsync(request.GroupId)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Guid? requestedGroupId = null",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "var preferredGroupId = requestedGroupId\n                ?? _launcherViewModel.SelectedGroup?.Id;",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "LauncherPresentationBuilder.Create(\n                    configuration,\n                    preferredGroupId)",
             appSource,
             StringComparison.Ordinal);
     }

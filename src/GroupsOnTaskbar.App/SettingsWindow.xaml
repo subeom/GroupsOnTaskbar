@@ -323,11 +323,11 @@
             <Button
                 MinWidth="96"
                 AutomationProperties.AutomationId="CancelSettingsButton"
-                AutomationProperties.Name="Cancel settings changes"
+                AutomationProperties.Name="{x:Bind ViewModel.CancelButtonText, Mode=OneWay}"
                 Click="OnCancelButtonClick"
-                Content="Cancel"
+                Content="{x:Bind ViewModel.CancelButtonText, Mode=OneWay}"
                 IsEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
-                ToolTipService.ToolTip="Discard changes" />
+                ToolTipService.ToolTip="{x:Bind ViewModel.CancelButtonText, Mode=OneWay}" />
         </StackPanel>
     </Grid>
 </Window>

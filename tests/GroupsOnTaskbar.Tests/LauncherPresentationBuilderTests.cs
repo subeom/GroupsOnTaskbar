@@ -192,6 +192,36 @@ public sealed class LauncherPresentationBuilderTests
     }
 
     [Fact]
+    public void Create_WhenRequestedGroupOverridesPreviousSelection_SelectsRequested()
+    {
+        var initialId = Guid.Parse(
+            "11111111-1111-1111-1111-111111111111");
+        var previousId = Guid.Parse(
+            "22222222-2222-2222-2222-222222222222");
+        var brokerId = Guid.Parse(
+            "33333333-3333-3333-3333-333333333333");
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(initialId, "Initial", 0, []),
+                new AppGroup(previousId, "Previous", 1, []),
+                new AppGroup(brokerId, "Broker", 2, [])
+            ]);
+
+        var initial = LauncherPresentationBuilder.Create(
+            configuration,
+            initialId,
+            _ => true);
+        var broker = LauncherPresentationBuilder.Create(
+            configuration,
+            brokerId,
+            _ => true);
+
+        Assert.Equal(initialId, initial.SelectedGroupId);
+        Assert.Equal(brokerId, broker.SelectedGroupId);
+    }
+
+    [Fact]
     public void Create_WhenPreviousSelectionIsMissing_FallsBackToFirstOrderedGroup()
     {
         var firstGroupId = Guid.Parse("10000000-0000-0000-0000-000000000001");

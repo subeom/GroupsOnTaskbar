@@ -12,6 +12,8 @@ public sealed class SettingsWindowController
     private readonly IGroupStore _groupStore;
     private readonly IEntryShortcutSyncService _entryShortcutSyncService;
     private readonly Func<LauncherConfiguration> _getCurrentConfiguration;
+    private readonly Func<EntryShortcutSyncResult[]> _getStartupEntryRepairResults;
+    private readonly Action _clearStartupEntryRepairResults;
     private readonly Func<LauncherConfiguration, Task> _applySavedConfigurationAsync;
     private SettingsWindow? _settingsWindow;
 
@@ -20,12 +22,16 @@ public sealed class SettingsWindowController
         IGroupStore groupStore,
         IEntryShortcutSyncService entryShortcutSyncService,
         Func<LauncherConfiguration> getCurrentConfiguration,
+        Func<EntryShortcutSyncResult[]> getStartupEntryRepairResults,
+        Action clearStartupEntryRepairResults,
         Func<LauncherConfiguration, Task> applySavedConfigurationAsync)
     {
         _launcherWindowController = launcherWindowController ?? throw new ArgumentNullException(nameof(launcherWindowController));
         _groupStore = groupStore ?? throw new ArgumentNullException(nameof(groupStore));
         _entryShortcutSyncService = entryShortcutSyncService ?? throw new ArgumentNullException(nameof(entryShortcutSyncService));
         _getCurrentConfiguration = getCurrentConfiguration ?? throw new ArgumentNullException(nameof(getCurrentConfiguration));
+        _getStartupEntryRepairResults = getStartupEntryRepairResults ?? throw new ArgumentNullException(nameof(getStartupEntryRepairResults));
+        _clearStartupEntryRepairResults = clearStartupEntryRepairResults ?? throw new ArgumentNullException(nameof(clearStartupEntryRepairResults));
         _applySavedConfigurationAsync = applySavedConfigurationAsync ?? throw new ArgumentNullException(nameof(applySavedConfigurationAsync));
     }
 
@@ -45,11 +51,13 @@ public sealed class SettingsWindowController
 
             var currentConfiguration = _getCurrentConfiguration();
             var session = new SettingsSession(currentConfiguration, _groupStore);
-            var window = new SettingsWindow(
-                new SettingsViewModel(
-                    session,
-                    _entryShortcutSyncService,
-                    currentConfiguration));
+            var viewModel = new SettingsViewModel(
+                session,
+                _entryShortcutSyncService,
+                currentConfiguration);
+            viewModel.ReportEntryShortcutRepairs(
+                _getStartupEntryRepairResults());
+            var window = new SettingsWindow(viewModel);
             window.SaveCompleted += OnSaveCompleted;
             window.CancelRequested += OnCancelRequested;
             window.Closed += (_, _) => OnWindowClosed(window);
@@ -73,6 +81,7 @@ public sealed class SettingsWindowController
         await _applySavedConfigurationAsync(e.Configuration);
         if (!window.ViewModel.HasEntryShortcutSyncErrors)
         {
+            _clearStartupEntryRepairResults();
             window.Close();
         }
     }
@@ -89,7 +98,11 @@ public sealed class SettingsWindowController
             return;
         }
 
-        window.ViewModel.Cancel();
+        if (!window.ViewModel.HasCommittedSave)
+        {
+            window.ViewModel.Cancel();
+        }
+
         _settingsWindow = null;
     }
 }

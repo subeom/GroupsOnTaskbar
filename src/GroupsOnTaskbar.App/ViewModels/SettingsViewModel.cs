@@ -22,6 +22,7 @@ public sealed class SettingsViewModel : ObservableObject
     private long _entryShortcutRepairVersion;
     private long _latestErrorVersion;
     private bool _isSaving;
+    private bool _hasCommittedSave;
 
     public SettingsViewModel(SettingsSession session)
         : this(session, null, null)
@@ -162,6 +163,26 @@ public sealed class SettingsViewModel : ObservableObject
     public bool CanSelectItems => CanEditSettings;
 
     public bool CanSave => CanEditSettings;
+
+    public bool HasCommittedSave
+    {
+        get => _hasCommittedSave;
+        private set
+        {
+            if (!SetProperty(ref _hasCommittedSave, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(CancelButtonText));
+            OnPropertyChanged(nameof(CanDiscardChanges));
+        }
+    }
+
+    public string CancelButtonText =>
+        HasCommittedSave ? "Close" : "Cancel";
+
+    public bool CanDiscardChanges => !HasCommittedSave;
 
     public bool HasErrorMessage => !string.IsNullOrWhiteSpace(ErrorMessage);
 
@@ -401,10 +422,6 @@ public sealed class SettingsViewModel : ObservableObject
         {
             var previousConfiguration = _entryShortcutSyncBaseline;
             var nextConfiguration = _session.Snapshot;
-            LastEntryShortcutSyncResults = [];
-            OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
-            OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
-
             LauncherConfiguration savedConfiguration;
             if (_entryShortcutSyncService is null)
             {
@@ -464,6 +481,7 @@ public sealed class SettingsViewModel : ObservableObject
             }
 
             _entryShortcutSyncBaseline = savedConfiguration;
+            HasCommittedSave = true;
             SyncSessionError();
             if (_entryShortcutSyncService is not null)
             {
@@ -482,6 +500,9 @@ public sealed class SettingsViewModel : ObservableObject
             }
 
             SetRepairError(null);
+            LastEntryShortcutSyncResults = [];
+            OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
+            OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
             return savedConfiguration;
         }
         finally
@@ -493,6 +514,11 @@ public sealed class SettingsViewModel : ObservableObject
     public void Cancel()
     {
         if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
+        if (HasCommittedSave)
         {
             return;
         }
@@ -511,6 +537,30 @@ public sealed class SettingsViewModel : ObservableObject
     public void SetErrorMessage(string message)
     {
         SetSessionError(message);
+    }
+
+    public void ReportEntryShortcutRepairs(
+        IEnumerable<EntryShortcutSyncResult> results)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        var failures = results
+            .Where(result => !result.IsSuccess)
+            .ToArray();
+        if (failures.Length == 0)
+        {
+            return;
+        }
+
+        LastEntryShortcutSyncResults = failures;
+        OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
+        OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
+        SetRepairError(
+            $"Entry repair required. {string.Join(
+                " ",
+                failures
+                    .Select(result => result.SafeMessage
+                        ?? "The Start shortcut could not be synchronized.")
+                    .Distinct(StringComparer.Ordinal))}");
     }
 
     private void ReloadFromSession(Guid? preferredGroupId = null, Guid? preferredShortcutId = null)

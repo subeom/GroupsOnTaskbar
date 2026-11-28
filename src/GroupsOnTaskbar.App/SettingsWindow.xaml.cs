@@ -246,7 +246,11 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
-        ViewModel.Cancel();
+        if (!ViewModel.HasCommittedSave)
+        {
+            ViewModel.Cancel();
+        }
+
         CancelRequested?.Invoke(this, EventArgs.Empty);
     }
 }

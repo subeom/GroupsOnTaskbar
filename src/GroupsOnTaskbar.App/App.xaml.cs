@@ -28,6 +28,7 @@ public partial class App : Application
     private bool _isActivationHandlerRegistered;
     private bool _isExiting;
     private LauncherConfiguration _currentConfiguration = LauncherConfiguration.Empty;
+    private EntryShortcutSyncResult[] _startupEntryRepairResults = [];
 
     public App()
     {
@@ -44,7 +45,8 @@ public partial class App : Application
         var pendingActivationCount = await RegisterActivationHandlerAsync();
         if (pendingActivationCount == 0)
         {
-            await ToggleLauncherAsync();
+            await ToggleLauncherAsync(
+                AppRuntimeContext.Options.GroupId);
         }
     }
 
@@ -88,6 +90,8 @@ public partial class App : Application
             _groupStore,
             _entryShortcutSyncService,
             () => _currentConfiguration,
+            () => _startupEntryRepairResults,
+            () => _startupEntryRepairResults = [],
             async configuration => _ = await LoadLauncherConfigurationAsync(configuration));
         _mainWindow.AppWindow.Hide();
 
@@ -155,7 +159,7 @@ public partial class App : Application
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await ToggleLauncherAsync();
+            await ToggleLauncherAsync(request.GroupId);
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
@@ -178,10 +182,11 @@ public partial class App : Application
         }
     }
 
-    private async Task ToggleLauncherAsync()
+    private async Task ToggleLauncherAsync(Guid? requestedGroupId = null)
     {
         await EnsureLauncherWindowAsync();
-        if (!await LoadLauncherConfigurationAsync())
+        if (!await LoadLauncherConfigurationAsync(
+            requestedGroupId: requestedGroupId))
         {
             return;
         }
@@ -189,7 +194,9 @@ public partial class App : Application
         _launcherWindowController!.Toggle();
     }
 
-    private async Task<bool> LoadLauncherConfigurationAsync(LauncherConfiguration? configuration = null)
+    private async Task<bool> LoadLauncherConfigurationAsync(
+        LauncherConfiguration? configuration = null,
+        Guid? requestedGroupId = null)
     {
         var configurationWasSupplied = configuration is not null;
         await _configurationLoadGate.WaitAsync();
@@ -274,6 +281,10 @@ public partial class App : Application
                         configuration = reconcileResult.Configuration;
                     }
 
+                    _startupEntryRepairResults =
+                        reconcileResult.SyncResults
+                            .Where(result => !result.IsSuccess)
+                            .ToArray();
                     var repairMessages = reconcileResult.SyncResults
                         .Where(result => !result.IsSuccess)
                         .Select(result => result.SafeMessage
@@ -298,9 +309,12 @@ public partial class App : Application
             }
 
             _currentConfiguration = configuration;
-            var previousSelectedGroupId = _launcherViewModel.SelectedGroup?.Id;
+            var preferredGroupId = requestedGroupId
+                ?? _launcherViewModel.SelectedGroup?.Id;
             var presentation = await Task.Run(
-                () => LauncherPresentationBuilder.Create(configuration, previousSelectedGroupId),
+                () => LauncherPresentationBuilder.Create(
+                    configuration,
+                    preferredGroupId),
                 CancellationToken.None);
 
             await _launcherViewModel.LoadAsync(presentation);
