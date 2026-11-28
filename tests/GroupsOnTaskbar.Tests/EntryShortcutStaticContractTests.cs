@@ -322,6 +322,81 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
+    public void Entry_shortcut_group_overloads_guard_manager_target()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutService.cs"));
+        const string groupOverloadMarker =
+            "public EntryShortcutSyncResult CreateOrUpdate(AppGroup group)";
+        var groupOverloadStart = serviceSource.IndexOf(
+            groupOverloadMarker,
+            StringComparison.Ordinal);
+        var pathOverloadStart = serviceSource.IndexOf(
+            "public EntryShortcutSyncResult CreateOrUpdate(",
+            groupOverloadStart + groupOverloadMarker.Length,
+            StringComparison.Ordinal);
+        var collisionGuardStart = serviceSource.IndexOf(
+            "private static EntryShortcutSyncResult? "
+            + "RejectManagerShortcutCollision(",
+            pathOverloadStart,
+            StringComparison.Ordinal);
+        var groupOverload = serviceSource[
+            groupOverloadStart..pathOverloadStart];
+        var pathOverload = serviceSource[
+            pathOverloadStart..collisionGuardStart];
+        var managerOverloadsStart = serviceSource.IndexOf(
+            "public EntryShortcutSyncResult CreateOrUpdateManager()",
+            pathOverloadStart,
+            StringComparison.Ordinal);
+        var collisionGuard = serviceSource[
+            collisionGuardStart..managerOverloadsStart];
+        var managerOverloads = serviceSource[
+            managerOverloadsStart..
+            serviceSource.IndexOf(
+                "public EntryShortcutSyncResult Delete(",
+                managerOverloadsStart,
+                StringComparison.Ordinal)];
+
+        Assert.Contains(
+            "RejectManagerShortcutCollision(",
+            groupOverload,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "RejectManagerShortcutCollision(",
+            pathOverload,
+            StringComparison.Ordinal);
+        Assert.True(
+            groupOverload.IndexOf(
+                "RejectManagerShortcutCollision(",
+                StringComparison.Ordinal)
+            < groupOverload.IndexOf(
+                "return CreateOrUpdate(",
+                StringComparison.Ordinal));
+        Assert.True(
+            pathOverload.IndexOf(
+                "RejectManagerShortcutCollision(",
+                StringComparison.Ordinal)
+            < pathOverload.IndexOf(
+                "return CreateOrUpdateCore(",
+                StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            "RejectManagerShortcutCollision(",
+            managerOverloads,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "EntryFileNamePolicy.IsManagerFileName(entryFileName)",
+            collisionGuard,
+            StringComparison.Ordinal);
+        Assert.Matches(
+            @"EntryFileNamePolicy\.IsManagerFileName\(\s*"
+            + @"Path\.GetFileName\(outputPath\)\s*\)",
+            collisionGuard);
+    }
+
+    [Fact]
     public void Entry_shortcut_sync_never_automates_taskbar_pinning()
     {
         var appSource = Directory

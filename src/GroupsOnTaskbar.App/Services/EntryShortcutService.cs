@@ -127,6 +127,17 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
     public EntryShortcutSyncResult CreateOrUpdate(AppGroup group)
     {
         ArgumentNullException.ThrowIfNull(group);
+        var outputPath = _startFolderPath is null
+            ? group.EntryFileName
+            : Path.Combine(_startFolderPath, group.EntryFileName);
+        var managerCollision = RejectManagerShortcutCollision(
+            outputPath,
+            group.EntryFileName);
+        if (managerCollision is not null)
+        {
+            return managerCollision;
+        }
+
         if (_startFolderPath is null)
         {
             return EntryShortcutSyncResult.Failed(
@@ -151,6 +162,15 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         string? iconPath = null)
     {
         ArgumentNullException.ThrowIfNull(group);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        var managerCollision = RejectManagerShortcutCollision(
+            outputPath,
+            group.EntryFileName);
+        if (managerCollision is not null)
+        {
+            return managerCollision;
+        }
+
         var expected = new EntryShortcutDefinition(
             group.Name,
             $"--group {group.Id:D}",
@@ -160,6 +180,22 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             executablePath,
             expected,
             iconPath ?? _iconPath ?? string.Empty);
+    }
+
+    private static EntryShortcutSyncResult? RejectManagerShortcutCollision(
+        string outputPath,
+        string entryFileName)
+    {
+        if (!EntryFileNamePolicy.IsManagerFileName(entryFileName)
+            && !EntryFileNamePolicy.IsManagerFileName(
+                Path.GetFileName(outputPath)))
+        {
+            return null;
+        }
+
+        return EntryShortcutSyncResult.RepairRequired(
+            outputPath,
+            "The group entry shortcut path is reserved for the Taskbar Groups Manager.");
     }
 
     public EntryShortcutSyncResult CreateOrUpdateManager()
