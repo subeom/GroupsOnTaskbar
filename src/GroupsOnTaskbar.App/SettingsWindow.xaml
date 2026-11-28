@@ -88,6 +88,7 @@
                         AutomationProperties.AutomationId="GroupNameTextBox"
                         AutomationProperties.Name="Group name"
                         Header="Group name"
+                        IsEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
                         PlaceholderText="For example: Work"
                         Text="{x:Bind ViewModel.GroupNameInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
@@ -99,6 +100,7 @@
                             AutomationProperties.AutomationId="AddGroupButton"
                             AutomationProperties.Name="Add group"
                             Click="OnAddGroupButtonClick"
+                            IsEnabled="{x:Bind ViewModel.CanAddGroup, Mode=OneWay}"
                             Style="{StaticResource AccentButtonStyle}"
                             ToolTipService.ToolTip="Add a group using the name above">
                             <StackPanel Orientation="Horizontal" Spacing="6">
@@ -232,6 +234,7 @@
                         AutomationProperties.AutomationId="ShortcutDisplayNameTextBox"
                         AutomationProperties.Name="Shortcut display name"
                         Header="Display name"
+                        IsEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
                         PlaceholderText="Shown under the app icon"
                         Text="{x:Bind ViewModel.ShortcutDisplayNameInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
@@ -312,6 +315,7 @@
                 AutomationProperties.Name="Save settings"
                 Click="OnSaveButtonClick"
                 Content="Save"
+                IsEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
                 Style="{StaticResource AccentButtonStyle}"
                 ToolTipService.ToolTip="Save settings" />
             <Button
@@ -320,6 +324,7 @@
                 AutomationProperties.Name="Cancel settings changes"
                 Click="OnCancelButtonClick"
                 Content="Cancel"
+                IsEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
                 ToolTipService.ToolTip="Discard changes" />
         </StackPanel>
     </Grid>

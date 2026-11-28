@@ -24,6 +24,23 @@ internal sealed class FailingGroupStore(
         CancellationToken cancellationToken = default)
         => throw new IOException("Injected save failure");
 
+    public async Task<LauncherConfiguration> SaveAndGetIfUnchangedAsync(
+        LauncherConfiguration expectedConfiguration,
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedConfiguration);
+        ArgumentNullException.ThrowIfNull(configuration);
+        if (!original.Equals(expectedConfiguration))
+        {
+            throw new IOException(
+                "The saved settings changed before this edit could be saved.");
+        }
+
+        await SaveAsync(configuration, cancellationToken);
+        return configuration;
+    }
+
     public Task<string> BackUpAndResetAsync(
         CancellationToken cancellationToken = default)
         => throw new InvalidOperationException(

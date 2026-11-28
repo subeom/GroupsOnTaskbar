@@ -82,20 +82,29 @@ public sealed class SettingsSession
         CancellationToken cancellationToken = default)
         => SaveAsync(_originalConfiguration, cancellationToken);
 
+    public Task<LauncherConfiguration> SaveAsync(
+        LauncherConfiguration expectedConfiguration,
+        CancellationToken cancellationToken = default)
+        => SaveAsync(
+            expectedConfiguration,
+            _editor.Snapshot,
+            cancellationToken);
+
     public async Task<LauncherConfiguration> SaveAsync(
         LauncherConfiguration expectedConfiguration,
+        LauncherConfiguration currentSnapshot,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(expectedConfiguration);
+        ArgumentNullException.ThrowIfNull(currentSnapshot);
         ClearError();
-        var snapshot = _editor.Snapshot;
 
         try
         {
             return await _groupStore
                 .SaveAndGetIfUnchangedAsync(
                     expectedConfiguration,
-                    snapshot,
+                    currentSnapshot,
                     cancellationToken)
                 .ConfigureAwait(false);
         }

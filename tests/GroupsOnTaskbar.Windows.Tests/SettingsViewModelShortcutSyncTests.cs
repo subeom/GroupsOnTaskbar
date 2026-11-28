@@ -111,6 +111,70 @@ public sealed class SettingsViewModelShortcutSyncTests
     }
 
     [Fact]
+    public async Task SaveAsync_FreezesSnapshotAndGuardsMutationsWhileSaving()
+    {
+        var saveEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSave = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous)
+        {
+            BeforeSaveAsync = async () =>
+            {
+                saveEntered.TrySetResult();
+                await releaseSave.Task;
+            }
+        };
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService();
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Captured";
+        viewModel.AddGroup();
+        var captured = session.Snapshot;
+
+        var save = viewModel.SaveAsync();
+        await saveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            Assert.True(viewModel.IsSaving);
+            Assert.False(viewModel.CanSave);
+            Assert.False(viewModel.CanAddGroup);
+            Assert.False(viewModel.CanDeleteGroup);
+            Assert.False(viewModel.CanAddShortcut);
+
+            var reentrant = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => viewModel.SaveAsync());
+            Assert.Contains(
+                "already saving",
+                reentrant.Message,
+                StringComparison.OrdinalIgnoreCase);
+
+            viewModel.GroupNameInput = "Later";
+            viewModel.AddGroup();
+            Assert.Single(session.Snapshot.Groups);
+            Assert.DoesNotContain(
+                session.Snapshot.Groups,
+                group => group.Name == "Later");
+        }
+        finally
+        {
+            releaseSave.TrySetResult();
+        }
+
+        var saved = await save;
+
+        Assert.Equal(captured, saved);
+        Assert.Equal(captured, Assert.Single(store.SavedConfigurations));
+        Assert.Equal(captured, Assert.Single(service.StageCalls).Current);
+        Assert.Equal(captured, Assert.Single(service.SyncCalls).Current);
+        Assert.False(viewModel.IsSaving);
+        Assert.True(viewModel.CanSave);
+        Assert.False(viewModel.HasEntryShortcutSyncErrors);
+    }
+
+    [Fact]
     public async Task SaveAsync_StageFailureAbortsConfigurationSave()
     {
         var previous = LauncherConfiguration.Empty;
@@ -137,6 +201,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.Equal(0, store.SaveCallCount);
         Assert.Empty(store.SavedConfigurations);
         Assert.True(viewModel.HasEntryShortcutSyncErrors);
+        Assert.False(viewModel.IsSaving);
         Assert.StartsWith(
             "Entry repair required.",
             viewModel.ErrorMessage,
@@ -168,6 +233,7 @@ public sealed class SettingsViewModelShortcutSyncTests
         await Assert.ThrowsAsync<IOException>(
             () => viewModel.SaveAsync());
 
+        Assert.False(viewModel.IsSaving);
         Assert.Equal(previous, store.PersistedConfiguration);
         Assert.Empty(store.SavedConfigurations);
         Assert.Empty(service.SyncCalls);
@@ -271,6 +337,48 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.Contains(
             service.SyncCalls[1].Previous.Groups,
             group => group.Id == added.Id);
+        Assert.False(viewModel.HasEntryShortcutSyncErrors);
+    }
+
+    [Fact]
+    public async Task SaveAsync_SuccessfulEditPreservesRepairUntilSuccessfulSync()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous);
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService
+        {
+            SyncResults =
+            [
+                EntryShortcutSyncResult.RepairRequired(
+                    @"C:\Start\Taskbar Groups\Added.lnk",
+                    "The shortcut needs repair."),
+                EntryShortcutSyncResult.Unchanged(
+                    @"C:\Start\Taskbar Groups\Added.lnk")
+            ]
+        };
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Added";
+        viewModel.AddGroup();
+
+        await viewModel.SaveAsync();
+        var repairMessage = viewModel.ErrorMessage;
+
+        Assert.StartsWith(
+            "Entry repair required.",
+            repairMessage,
+            StringComparison.Ordinal);
+
+        viewModel.GroupNameInput = "Renamed";
+        viewModel.ApplyGroupName();
+
+        Assert.Equal(repairMessage, viewModel.ErrorMessage);
+        Assert.True(viewModel.HasErrorMessage);
+
+        await viewModel.SaveAsync();
+
+        Assert.Null(viewModel.ErrorMessage);
+        Assert.False(viewModel.HasErrorMessage);
         Assert.False(viewModel.HasEntryShortcutSyncErrors);
     }
 
@@ -400,6 +508,8 @@ public sealed class SettingsViewModelShortcutSyncTests
 
         public bool NormalizeOnSave { get; init; }
 
+        public Func<Task>? BeforeSaveAsync { get; init; }
+
         public LauncherConfiguration PersistedConfiguration { get; private set; }
 
         public Task<string> BackUpAndResetAsync(
@@ -422,7 +532,7 @@ public sealed class SettingsViewModelShortcutSyncTests
                     []));
         }
 
-        public Task SaveAsync(
+        public async Task SaveAsync(
             LauncherConfiguration configuration,
             CancellationToken cancellationToken = default)
         {
@@ -432,11 +542,35 @@ public sealed class SettingsViewModelShortcutSyncTests
                 throw new IOException("simulated configuration save failure");
             }
 
+            if (BeforeSaveAsync is not null)
+            {
+                await BeforeSaveAsync();
+            }
+
             PersistedConfiguration = NormalizeOnSave
                 ? ConfigurationValidator.Normalize(configuration)
                 : configuration;
             SavedConfigurations.Add(PersistedConfiguration);
-            return Task.CompletedTask;
+        }
+
+        public async Task<LauncherConfiguration> SaveAndGetIfUnchangedAsync(
+            LauncherConfiguration expectedConfiguration,
+            LauncherConfiguration configuration,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(expectedConfiguration);
+            ArgumentNullException.ThrowIfNull(configuration);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            LoadStateCallCount++;
+            if (!PersistedConfiguration.Equals(expectedConfiguration))
+            {
+                throw new IOException(
+                    "The saved settings changed before this edit could be saved. Reopen Settings and try again.");
+            }
+
+            await SaveAsync(configuration, cancellationToken);
+            return PersistedConfiguration;
         }
     }
 

@@ -50,6 +50,7 @@ public sealed partial class SettingsWindow : Window
     private void ConfigureWindow()
     {
         AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+        AppWindow.Closing += OnAppWindowClosing;
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -63,6 +64,16 @@ public sealed partial class SettingsWindow : Window
         AppWindow.Resize(new SizeInt32(
             (int)Math.Round(LogicalWindowWidth * scale, MidpointRounding.AwayFromZero),
             (int)Math.Round(LogicalWindowHeight * scale, MidpointRounding.AwayFromZero)));
+    }
+
+    private void OnAppWindowClosing(
+        AppWindow sender,
+        AppWindowClosingEventArgs args)
+    {
+        if (ViewModel.IsSaving)
+        {
+            args.Cancel = true;
+        }
     }
 
     private void OnErrorInfoBarCloseButtonClick(InfoBar sender, object args)
@@ -190,7 +201,7 @@ public sealed partial class SettingsWindow : Window
 
     private async void OnSaveButtonClick(object sender, RoutedEventArgs e)
     {
-        if (_isSaving)
+        if (_isSaving || ViewModel.IsSaving)
         {
             return;
         }
@@ -217,6 +228,11 @@ public sealed partial class SettingsWindow : Window
 
     private void OnCancelButtonClick(object sender, RoutedEventArgs e)
     {
+        if (_isSaving || ViewModel.IsSaving)
+        {
+            return;
+        }
+
         ViewModel.Cancel();
         CancelRequested?.Invoke(this, EventArgs.Empty);
     }

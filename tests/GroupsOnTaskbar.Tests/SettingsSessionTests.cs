@@ -120,6 +120,51 @@ public sealed class SettingsSessionTests
     }
 
     [Fact]
+    public async Task SaveAsync_ExplicitSnapshotPersistsCapturedConfigurationDuringLaterEdit()
+    {
+        var saveEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSave = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new FakeGroupStore
+        {
+            LoadedConfiguration = LauncherConfiguration.Empty,
+            BeforeSaveAsync = async () =>
+            {
+                saveEntered.TrySetResult();
+                await releaseSave.Task;
+            }
+        };
+        var session = CreateSession(LauncherConfiguration.Empty, store);
+        Assert.NotNull(session.AddGroup("Captured"));
+        var captured = session.Snapshot;
+
+        var save = session.SaveAsync(
+            LauncherConfiguration.Empty,
+            captured);
+        await saveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            Assert.NotNull(session.AddGroup("Later"));
+            Assert.Equal(2, session.Snapshot.Groups.Length);
+        }
+        finally
+        {
+            releaseSave.TrySetResult();
+        }
+
+        var saved = await save;
+
+        Assert.Equal(captured, saved);
+        Assert.Equal(captured, Assert.Single(store.SavedConfigurations));
+        Assert.Equal(2, session.Snapshot.Groups.Length);
+        Assert.DoesNotContain(
+            saved.Groups,
+            group => group.Name == "Later");
+    }
+
+    [Fact]
     public async Task SaveAsync_ExpectedConfigurationRejectsExternalChange()
     {
         var original = CreateConfiguration("Original");
@@ -140,6 +185,27 @@ public sealed class SettingsSessionTests
             exception.Message,
             StringComparison.OrdinalIgnoreCase);
         Assert.Equal(exception.Message, session.ErrorMessage);
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Fact]
+    public async Task SaveAsync_StoreWithoutAtomicCompareAndSaveFailsSafely()
+    {
+        var store = new LegacyGroupStore(LauncherConfiguration.Empty);
+        var session = CreateSessionWithLegacyStore(
+            LauncherConfiguration.Empty,
+            store);
+        Assert.NotNull(session.AddGroup("Local"));
+
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(
+            () => session.SaveAsync());
+
+        Assert.Contains(
+            "atomic compare-and-save",
+            exception.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(exception.Message, session.ErrorMessage);
+        Assert.Equal(0, store.LoadCallCount);
         Assert.Equal(0, store.SaveCallCount);
     }
 
@@ -315,6 +381,11 @@ public sealed class SettingsSessionTests
         return new SettingsSession(configuration, store ?? new FakeGroupStore(), _ => true);
     }
 
+    private static SettingsSession CreateSessionWithLegacyStore(
+        LauncherConfiguration configuration,
+        LegacyGroupStore store)
+        => new(configuration, store, _ => true);
+
     private static LauncherConfiguration CreateConfiguration(string name)
         => new(
             LauncherConfiguration.CurrentSchemaVersion,
@@ -341,6 +412,8 @@ public sealed class SettingsSessionTests
         public Exception? SaveException { get; init; }
 
         public bool NormalizeOnSave { get; init; }
+
+        public Func<Task>? BeforeSaveAsync { get; init; }
 
         public ConfigurationLoadKind LoadKind { get; init; } =
             ConfigurationLoadKind.Loaded;
@@ -369,7 +442,9 @@ public sealed class SettingsSessionTests
                     "settings-v1.json",
                     []));
 
-        public Task SaveAsync(LauncherConfiguration configuration, CancellationToken cancellationToken = default)
+        public async Task SaveAsync(
+            LauncherConfiguration configuration,
+            CancellationToken cancellationToken = default)
         {
             SaveCallCount++;
             if (SaveException is not null)
@@ -377,12 +452,70 @@ public sealed class SettingsSessionTests
                 throw SaveException;
             }
 
+            if (BeforeSaveAsync is not null)
+            {
+                await BeforeSaveAsync();
+            }
+
             var persisted = NormalizeOnSave
                 ? ConfigurationValidator.Normalize(configuration)
                 : configuration;
             _persistedConfiguration = persisted;
             SavedConfigurations.Add(persisted);
+        }
+
+        public async Task<LauncherConfiguration> SaveAndGetIfUnchangedAsync(
+            LauncherConfiguration expectedConfiguration,
+            LauncherConfiguration configuration,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(expectedConfiguration);
+            ArgumentNullException.ThrowIfNull(configuration);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var current = (LoadKind switch
+            {
+                ConfigurationLoadKind.Missing => LauncherConfiguration.Empty,
+                ConfigurationLoadKind.Loaded
+                    or ConfigurationLoadKind.MigratedFromV1
+                    => _persistedConfiguration ?? LoadedConfiguration,
+                _ => null
+            });
+            if (current is null || !current.Equals(expectedConfiguration))
+            {
+                throw new IOException(
+                    "The saved settings changed before this edit could be saved. Reopen Settings and try again.");
+            }
+
+            await SaveAsync(configuration, cancellationToken);
+            return _persistedConfiguration!;
+        }
+    }
+
+    private sealed class LegacyGroupStore(
+        LauncherConfiguration configuration) : IGroupStore
+    {
+        public int LoadCallCount { get; private set; }
+
+        public int SaveCallCount { get; private set; }
+
+        public Task<LauncherConfiguration> LoadAsync(
+            CancellationToken cancellationToken = default)
+        {
+            LoadCallCount++;
+            return Task.FromResult(configuration);
+        }
+
+        public Task SaveAsync(
+            LauncherConfiguration configuration,
+            CancellationToken cancellationToken = default)
+        {
+            SaveCallCount++;
             return Task.CompletedTask;
         }
+
+        public Task<string> BackUpAndResetAsync(
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(string.Empty);
     }
 }

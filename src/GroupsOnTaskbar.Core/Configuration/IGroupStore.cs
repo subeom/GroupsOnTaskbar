@@ -27,7 +27,7 @@ public interface IGroupStore : IGroupReader
         return await LoadAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    async Task<LauncherConfiguration> SaveAndGetIfUnchangedAsync(
+    Task<LauncherConfiguration> SaveAndGetIfUnchangedAsync(
         LauncherConfiguration expectedConfiguration,
         LauncherConfiguration configuration,
         CancellationToken cancellationToken = default)
@@ -35,28 +35,8 @@ public interface IGroupStore : IGroupReader
         ArgumentNullException.ThrowIfNull(expectedConfiguration);
         ArgumentNullException.ThrowIfNull(configuration);
         cancellationToken.ThrowIfCancellationRequested();
-
-        var loadState = await LoadStateAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var currentConfiguration = loadState?.Kind switch
-        {
-            ConfigurationLoadKind.Missing => LauncherConfiguration.Empty,
-            ConfigurationLoadKind.Loaded
-                or ConfigurationLoadKind.MigratedFromV1
-                => loadState.Configuration,
-            _ => null
-        };
-        if (loadState is null
-            || currentConfiguration is null
-            || !currentConfiguration.Equals(expectedConfiguration))
-        {
-            throw new IOException(
-                "The saved settings changed before this edit could be saved. Reopen Settings and try again.");
-        }
-
-        return await SaveAndGetAsync(
-            configuration,
-            cancellationToken).ConfigureAwait(false);
+        throw new NotSupportedException(
+            "This group store does not support atomic compare-and-save.");
     }
 
     Task<string> BackUpAndResetAsync(

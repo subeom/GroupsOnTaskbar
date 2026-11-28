@@ -16,7 +16,9 @@ public sealed class SettingsViewModel : ObservableObject
     private string _groupNameInput = string.Empty;
     private string _shortcutDisplayNameInput = string.Empty;
     private string _selectedShortcutTargetPath = string.Empty;
-    private string? _errorMessage;
+    private string? _sessionErrorMessage;
+    private string? _entryShortcutRepairMessage;
+    private bool _isSaving;
 
     public SettingsViewModel(SettingsSession session)
         : this(session, null, null)
@@ -41,13 +43,29 @@ public sealed class SettingsViewModel : ObservableObject
     public SettingsGroupItemViewModel? SelectedGroup
     {
         get => _selectedGroup;
-        set => SetSelectedGroup(value, null);
+        set
+        {
+            if (RejectMutationWhileSaving())
+            {
+                return;
+            }
+
+            SetSelectedGroup(value, null);
+        }
     }
 
     public SettingsShortcutItemViewModel? SelectedShortcut
     {
         get => _selectedShortcut;
-        set => SetSelectedShortcut(value);
+        set
+        {
+            if (RejectMutationWhileSaving())
+            {
+                return;
+            }
+
+            SetSelectedShortcut(value);
+        }
     }
 
     public string GroupNameInput
@@ -55,12 +73,18 @@ public sealed class SettingsViewModel : ObservableObject
         get => _groupNameInput;
         set
         {
+            if (RejectMutationWhileSaving())
+            {
+                return;
+            }
+
             if (!SetProperty(ref _groupNameInput, value))
             {
                 return;
             }
 
             OnPropertyChanged(nameof(CanApplyGroupName));
+            OnPropertyChanged(nameof(CanAddGroup));
         }
     }
 
@@ -69,6 +93,11 @@ public sealed class SettingsViewModel : ObservableObject
         get => _shortcutDisplayNameInput;
         set
         {
+            if (RejectMutationWhileSaving())
+            {
+                return;
+            }
+
             if (!SetProperty(ref _shortcutDisplayNameInput, value))
             {
                 return;
@@ -84,19 +113,26 @@ public sealed class SettingsViewModel : ObservableObject
         private set => SetProperty(ref _selectedShortcutTargetPath, value);
     }
 
-    public string? ErrorMessage
+    public string? ErrorMessage =>
+        _entryShortcutRepairMessage ?? _sessionErrorMessage;
+
+    public bool IsSaving
     {
-        get => _errorMessage;
+        get => _isSaving;
         private set
         {
-            if (!SetProperty(ref _errorMessage, value))
+            if (!SetProperty(ref _isSaving, value))
             {
                 return;
             }
 
-            OnPropertyChanged(nameof(HasErrorMessage));
+            OnPropertyChanged(nameof(CanSave));
+            RaiseGroupCommandStateChanged();
+            RaiseShortcutCommandStateChanged();
         }
     }
+
+    public bool CanSave => !IsSaving;
 
     public bool HasErrorMessage => !string.IsNullOrWhiteSpace(ErrorMessage);
 
@@ -106,29 +142,48 @@ public sealed class SettingsViewModel : ObservableObject
 
     public EntryShortcutSyncResult[] LastEntryShortcutSyncResults { get; private set; } = [];
 
-    public bool CanApplyGroupName => SelectedGroup is not null && !string.IsNullOrWhiteSpace(GroupNameInput);
+    public bool CanAddGroup => !IsSaving && !string.IsNullOrWhiteSpace(GroupNameInput);
 
-    public bool CanDeleteGroup => SelectedGroup is not null;
+    public bool CanApplyGroupName => !IsSaving
+        && SelectedGroup is not null
+        && !string.IsNullOrWhiteSpace(GroupNameInput);
 
-    public bool CanMoveGroupUp => SelectedGroup is not null && SelectedGroup.SortOrder > 0;
+    public bool CanDeleteGroup => !IsSaving && SelectedGroup is not null;
 
-    public bool CanMoveGroupDown => SelectedGroup is not null && SelectedGroup.SortOrder < Groups.Count - 1;
+    public bool CanMoveGroupUp => !IsSaving
+        && SelectedGroup is not null
+        && SelectedGroup.SortOrder > 0;
 
-    public bool CanAddShortcut => SelectedGroup is not null;
+    public bool CanMoveGroupDown => !IsSaving
+        && SelectedGroup is not null
+        && SelectedGroup.SortOrder < Groups.Count - 1;
 
-    public bool CanApplyShortcutName => SelectedShortcut is not null && !string.IsNullOrWhiteSpace(ShortcutDisplayNameInput);
+    public bool CanAddShortcut => !IsSaving && SelectedGroup is not null;
 
-    public bool CanDeleteShortcut => SelectedShortcut is not null;
+    public bool CanApplyShortcutName => !IsSaving
+        && SelectedShortcut is not null
+        && !string.IsNullOrWhiteSpace(ShortcutDisplayNameInput);
 
-    public bool CanMoveShortcutUp => SelectedShortcut is not null && SelectedShortcut.SortOrder > 0;
+    public bool CanDeleteShortcut => !IsSaving && SelectedShortcut is not null;
 
-    public bool CanMoveShortcutDown => SelectedShortcut is not null && SelectedShortcut.SortOrder < Shortcuts.Count - 1;
+    public bool CanMoveShortcutUp => !IsSaving
+        && SelectedShortcut is not null
+        && SelectedShortcut.SortOrder > 0;
+
+    public bool CanMoveShortcutDown => !IsSaving
+        && SelectedShortcut is not null
+        && SelectedShortcut.SortOrder < Shortcuts.Count - 1;
 
     public Visibility ShortcutsEmptyStateVisibility =>
         Shortcuts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public void AddGroup()
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         var addedGroupId = _session.AddGroup(GroupNameInput);
         SyncSessionError();
         if (addedGroupId is null)
@@ -141,6 +196,11 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void ApplyGroupName()
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         if (SelectedGroup is null)
         {
             SetSelectionError("Select a group to rename.");
@@ -159,6 +219,11 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void DeleteSelectedGroup()
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         if (SelectedGroup is null)
         {
             SetSelectionError("Select a group to delete.");
@@ -177,6 +242,11 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void MoveSelectedGroup(int offset)
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         if (SelectedGroup is null)
         {
             SetSelectionError("Select a group to move.");
@@ -195,6 +265,11 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void AddShortcut(string displayName, string targetPath)
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         if (SelectedGroup is null)
         {
             SetSelectionError("Select a group before adding an app.");
@@ -213,6 +288,11 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void ApplyShortcutName()
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         if (SelectedGroup is null || SelectedShortcut is null)
         {
             SetSelectionError("Select an app to rename.");
@@ -235,6 +315,11 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void DeleteSelectedShortcut()
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         if (SelectedGroup is null || SelectedShortcut is null)
         {
             SetSelectionError("Select an app to remove.");
@@ -253,6 +338,11 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void MoveSelectedShortcut(int offset)
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         if (SelectedGroup is null || SelectedShortcut is null)
         {
             SetSelectionError("Select an app to move.");
@@ -271,70 +361,81 @@ public sealed class SettingsViewModel : ObservableObject
 
     public async Task<LauncherConfiguration> SaveAsync(CancellationToken cancellationToken = default)
     {
-        var previousConfiguration = _entryShortcutSyncBaseline;
-        var nextConfiguration = _session.Snapshot;
-        LastEntryShortcutSyncResults = [];
-        OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
-        OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
-
-        LauncherConfiguration savedConfiguration;
-        if (_entryShortcutSyncService is null)
+        if (IsSaving)
         {
-            try
-            {
-                savedConfiguration = await _session.SaveAsync(
-                    previousConfiguration,
-                    cancellationToken);
-            }
-            catch
-            {
-                SyncSessionError();
-                throw;
-            }
+            throw new InvalidOperationException(
+                "Settings are already saving. Wait for the current save to finish.");
         }
-        else
-        {
-            EntryShortcutTransactionResult transaction;
-            try
-            {
-                transaction = await _entryShortcutSyncService
-                    .SaveAndSyncAsync(
-                        previousConfiguration,
-                        nextConfiguration,
-                        token => _session.SaveAsync(
-                            previousConfiguration,
-                            token),
-                        cancellationToken);
-            }
-            catch
-            {
-                SyncSessionError();
-                throw;
-            }
 
-            LastEntryShortcutSyncResults =
-                transaction.StageResult.IsSuccess
-                    ? transaction.SyncResults
-                    : [transaction.StageResult];
+        IsSaving = true;
+        try
+        {
+            var previousConfiguration = _entryShortcutSyncBaseline;
+            var nextConfiguration = _session.Snapshot;
+            LastEntryShortcutSyncResults = [];
             OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
             OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
 
-            if (!transaction.StageResult.IsSuccess)
+            LauncherConfiguration savedConfiguration;
+            if (_entryShortcutSyncService is null)
             {
-                var message = transaction.StageResult.SafeMessage
-                    ?? "Pending Start shortcut deletions could not be recorded.";
-                ErrorMessage = $"Entry repair required. {message}";
-                throw new IOException(message);
+                try
+                {
+                    savedConfiguration = await _session.SaveAsync(
+                        previousConfiguration,
+                        nextConfiguration,
+                        cancellationToken);
+                }
+                catch
+                {
+                    SyncSessionError();
+                    throw;
+                }
+            }
+            else
+            {
+                EntryShortcutTransactionResult transaction;
+                try
+                {
+                    transaction = await _entryShortcutSyncService
+                        .SaveAndSyncAsync(
+                            previousConfiguration,
+                            nextConfiguration,
+                            token => _session.SaveAsync(
+                                previousConfiguration,
+                                nextConfiguration,
+                                token),
+                            cancellationToken);
+                }
+                catch
+                {
+                    SyncSessionError();
+                    throw;
+                }
+
+                LastEntryShortcutSyncResults =
+                    transaction.StageResult.IsSuccess
+                        ? transaction.SyncResults
+                        : [transaction.StageResult];
+                OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
+                OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
+
+                if (!transaction.StageResult.IsSuccess)
+                {
+                    var message = transaction.StageResult.SafeMessage
+                        ?? "Pending Start shortcut deletions could not be recorded.";
+                    SetEntryShortcutRepairMessage(
+                        $"Entry repair required. {message}");
+                    throw new IOException(message);
+                }
+
+                savedConfiguration = transaction.SavedConfiguration
+                    ?? throw new InvalidOperationException(
+                        "The entry shortcut transaction did not return a saved configuration.");
             }
 
-            savedConfiguration = transaction.SavedConfiguration
-                ?? throw new InvalidOperationException(
-                    "The entry shortcut transaction did not return a saved configuration.");
-        }
-
-        SyncSessionError();
-        try
-        {
+            _entryShortcutSyncBaseline = savedConfiguration;
+            SyncSessionError();
             if (_entryShortcutSyncService is not null)
             {
                 var failureMessages = LastEntryShortcutSyncResults
@@ -345,22 +446,28 @@ public sealed class SettingsViewModel : ObservableObject
                     .ToArray();
                 if (failureMessages.Length > 0)
                 {
-                    ErrorMessage =
-                        $"Entry repair required. {string.Join(" ", failureMessages)}";
+                    SetEntryShortcutRepairMessage(
+                        $"Entry repair required. {string.Join(" ", failureMessages)}");
                     return savedConfiguration;
                 }
             }
 
+            SetEntryShortcutRepairMessage(null);
             return savedConfiguration;
         }
         finally
         {
-            _entryShortcutSyncBaseline = savedConfiguration;
+            IsSaving = false;
         }
     }
 
     public void Cancel()
     {
+        if (RejectMutationWhileSaving())
+        {
+            return;
+        }
+
         _session.Cancel();
         SyncSessionError();
         ReloadFromSession();
@@ -368,12 +475,13 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void ClearErrorMessage()
     {
-        ErrorMessage = null;
+        SetSessionErrorMessage(null);
+        SetEntryShortcutRepairMessage(null);
     }
 
     public void SetErrorMessage(string message)
     {
-        ErrorMessage = message;
+        SetSessionErrorMessage(message);
     }
 
     private void ReloadFromSession(Guid? preferredGroupId = null, Guid? preferredShortcutId = null)
@@ -428,16 +536,17 @@ public sealed class SettingsViewModel : ObservableObject
 
     private void SetSelectionError(string message)
     {
-        ErrorMessage = message;
+        SetSessionErrorMessage(message);
     }
 
     private void SyncSessionError()
     {
-        ErrorMessage = _session.ErrorMessage;
+        SetSessionErrorMessage(_session.ErrorMessage);
     }
 
     private void RaiseGroupCommandStateChanged()
     {
+        OnPropertyChanged(nameof(CanAddGroup));
         OnPropertyChanged(nameof(CanApplyGroupName));
         OnPropertyChanged(nameof(CanDeleteGroup));
         OnPropertyChanged(nameof(CanMoveGroupUp));
@@ -452,6 +561,52 @@ public sealed class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(CanMoveShortcutUp));
         OnPropertyChanged(nameof(CanMoveShortcutDown));
         OnPropertyChanged(nameof(ShortcutsEmptyStateVisibility));
+    }
+
+    private bool RejectMutationWhileSaving()
+    {
+        if (!IsSaving)
+        {
+            return false;
+        }
+
+        SetSessionErrorMessage("Settings are saving; wait for the current save to finish.");
+        return true;
+    }
+
+    private void SetSessionErrorMessage(string? message)
+    {
+        var previous = ErrorMessage;
+        if (_sessionErrorMessage == message)
+        {
+            return;
+        }
+
+        _sessionErrorMessage = message;
+        RaiseErrorStateChanged(previous);
+    }
+
+    private void SetEntryShortcutRepairMessage(string? message)
+    {
+        var previous = ErrorMessage;
+        if (_entryShortcutRepairMessage == message)
+        {
+            return;
+        }
+
+        _entryShortcutRepairMessage = message;
+        RaiseErrorStateChanged(previous);
+    }
+
+    private void RaiseErrorStateChanged(string? previous)
+    {
+        if (previous == ErrorMessage)
+        {
+            return;
+        }
+
+        OnPropertyChanged(nameof(ErrorMessage));
+        OnPropertyChanged(nameof(HasErrorMessage));
     }
 
     private static void ReplaceCollection<T>(ObservableCollection<T> collection, IEnumerable<T> items)

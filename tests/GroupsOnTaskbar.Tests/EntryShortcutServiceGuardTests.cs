@@ -264,6 +264,7 @@ public sealed class EntryShortcutServiceGuardTests
     public void SyncConfiguration_RemovesOnlyInspectedManagedOrphans()
     {
         using var files = new TestFiles();
+        var groupId = Guid.Parse("22222222-2222-2222-2222-222222222222");
         var managedPath = Path.Combine(files.Root, "Managed-Orphan.lnk");
         var unrelatedPath = Path.Combine(files.Root, "Unrelated.lnk");
         File.WriteAllText(managedPath, "managed");
@@ -276,13 +277,13 @@ public sealed class EntryShortcutServiceGuardTests
                         Exists: true,
                         Path: path,
                         TargetPath: files.ExecutablePath,
-                        Arguments: "--orphan",
+                        Arguments: $"--group {groupId:D}",
                         WorkingDirectory: files.Root,
                         IconPath: files.IconPath,
                         IconIndex: 0,
                         Description: "Orphan",
                         AppUserModelId: path == managedPath
-                            ? GroupAumid.Prefix + "deadbeef"
+                            ? GroupAumid.For(groupId)
                             : GroupAumid.Manager)
             });
 
@@ -301,12 +302,22 @@ public sealed class EntryShortcutServiceGuardTests
                 files.DeletionLedgerPath).Load());
     }
 
-    [Fact]
-    public void SyncConfiguration_InvalidManagedFilenameIsReportedNotDeleted()
+    [Theory]
+    [InlineData("malformed-aumid")]
+    [InlineData("wrong-arguments")]
+    [InlineData("wrong-target")]
+    [InlineData("wrong-working-directory")]
+    [InlineData("invalid-filename")]
+    public void SyncConfiguration_AmbiguousManagedOrphanRequiresRepairWithoutDeletion(
+        string ownershipMismatch)
     {
         using var files = new TestFiles();
-        var invalidPath = Path.Combine(files.Root, "CON.lnk");
-        File.WriteAllText(invalidPath, "managed");
+        var groupId = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        var fileName = ownershipMismatch == "invalid-filename"
+            ? "CON.lnk"
+            : "Managed-Orphan.lnk";
+        var shortcutPath = Path.Combine(files.Root, fileName);
+        File.WriteAllText(shortcutPath, "managed");
         var service = files.CreateService(
             new EntryShortcutServiceTestHooks
             {
@@ -314,24 +325,36 @@ public sealed class EntryShortcutServiceGuardTests
                     new EntryShortcutInspection(
                         Exists: true,
                         Path: path,
-                        TargetPath: files.ExecutablePath,
-                        Arguments: "--orphan",
-                        WorkingDirectory: files.Root,
+                        TargetPath: ownershipMismatch == "wrong-target"
+                            ? Path.Combine(files.Root, "Foreign.exe")
+                            : files.ExecutablePath,
+                        Arguments: ownershipMismatch == "wrong-arguments"
+                            ? "--group wrong"
+                            : $"--group {groupId:D}",
+                        WorkingDirectory: ownershipMismatch == "wrong-working-directory"
+                            ? Path.Combine(files.Root, "Elsewhere")
+                            : files.Root,
                         IconPath: files.IconPath,
                         IconIndex: 0,
                         Description: "Orphan",
-                        AppUserModelId: GroupAumid.Prefix + "deadbeef")
+                        AppUserModelId: ownershipMismatch == "malformed-aumid"
+                            ? GroupAumid.Prefix + "deadbeef"
+                            : GroupAumid.For(groupId))
             });
 
         var results = service.SyncConfiguration(
             LauncherConfiguration.Empty,
             LauncherConfiguration.Empty);
 
-        Assert.True(File.Exists(invalidPath));
+        Assert.True(File.Exists(shortcutPath));
         Assert.Contains(
             results,
-            result => result.Path == invalidPath
+            result => result.Path == shortcutPath
                 && result.Status == EntryShortcutSyncStatus.RepairRequired);
+        Assert.DoesNotContain(
+            results,
+            result => result.Path == shortcutPath
+                && result.IsSuccess);
         Assert.Empty(
             new EntryShortcutDeletionLedger(
                 files.DeletionLedgerPath).Load());

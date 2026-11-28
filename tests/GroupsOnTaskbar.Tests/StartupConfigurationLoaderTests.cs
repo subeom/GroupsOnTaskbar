@@ -117,12 +117,12 @@ public sealed class StartupConfigurationLoaderTests
     }
 
     [Fact]
-    public async Task IGroupStoreDefaultSaveAndGetIfUnchangedAsync_AcceptsMigratedExpected()
+    public async Task IGroupStoreDefaultSaveAndGetIfUnchangedAsync_FailsClosed()
     {
         var original = new LauncherConfiguration(
             LauncherConfiguration.CurrentSchemaVersion,
             [new AppGroup(Guid.NewGuid(), "Migrated", 0, [])]);
-        var implementation = new MigratedLegacyGroupStore(original);
+        var implementation = new LegacyGroupStore(original);
         IGroupStore store = implementation;
         var next = original with
         {
@@ -133,32 +133,16 @@ public sealed class StartupConfigurationLoaderTests
                 [])]
         };
 
-        var saved = await store.SaveAndGetIfUnchangedAsync(
-            original,
-            next);
-
-        Assert.Same(next, saved);
-        Assert.Equal(1, implementation.SaveCallCount);
-        Assert.Equal(1, implementation.LoadCallCount);
-    }
-
-    [Fact]
-    public async Task IGroupStoreDefaultSaveAndGetIfUnchangedAsync_RejectsStaleExpected()
-    {
-        var original = new LauncherConfiguration(
-            LauncherConfiguration.CurrentSchemaVersion,
-            [new AppGroup(Guid.NewGuid(), "Original", 0, [])]);
-        var stale = new LauncherConfiguration(
-            LauncherConfiguration.CurrentSchemaVersion,
-            [new AppGroup(Guid.NewGuid(), "Stale", 0, [])]);
-        var implementation = new LegacyGroupStore(original);
-        IGroupStore store = implementation;
-
-        await Assert.ThrowsAsync<IOException>(
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(
             () => store.SaveAndGetIfUnchangedAsync(
-                stale,
-                LauncherConfiguration.Empty));
+                original,
+                next));
 
+        Assert.Contains(
+            "atomic compare-and-save",
+            exception.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(0, implementation.LoadCallCount);
         Assert.Equal(0, implementation.SaveCallCount);
     }
 
@@ -592,45 +576,6 @@ public sealed class StartupConfigurationLoaderTests
             BackUpAndResetCallCount++;
             return Task.FromResult("backup.json");
         }
-    }
-
-    private sealed class MigratedLegacyGroupStore(
-        LauncherConfiguration configuration) : IGroupStore
-    {
-        private LauncherConfiguration _configuration = configuration;
-
-        public int SaveCallCount { get; private set; }
-
-        public int LoadCallCount { get; private set; }
-
-        public Task<LauncherConfiguration> LoadAsync(
-            CancellationToken cancellationToken = default)
-        {
-            LoadCallCount++;
-            return Task.FromResult(_configuration);
-        }
-
-        public Task<ConfigurationLoadState> LoadStateAsync(
-            CancellationToken cancellationToken = default)
-            => Task.FromResult(
-                new ConfigurationLoadState(
-                    ConfigurationLoadKind.MigratedFromV1,
-                    _configuration,
-                    "settings-v1.json",
-                    []));
-
-        public Task SaveAsync(
-            LauncherConfiguration saved,
-            CancellationToken cancellationToken = default)
-        {
-            SaveCallCount++;
-            _configuration = saved;
-            return Task.CompletedTask;
-        }
-
-        public Task<string> BackUpAndResetAsync(
-            CancellationToken cancellationToken = default)
-            => Task.FromResult("backup.json");
     }
 
     private sealed class LegacyCorruptGroupStore : IGroupStore

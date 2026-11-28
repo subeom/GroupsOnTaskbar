@@ -727,24 +727,61 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 continue;
             }
 
-            if (!inspection.AppUserModelId?.StartsWith(
-                GroupAumid.Prefix,
-                StringComparison.Ordinal) == true)
+            var appUserModelId = inspection.AppUserModelId;
+            if (appUserModelId?.StartsWith(
+                    GroupAumid.Prefix,
+                    StringComparison.OrdinalIgnoreCase) != true)
             {
                 continue;
             }
 
-            if (!EntryFileNamePolicy.IsValidGroupFileName(fileName))
+            var expectedWorkingDirectory = _executablePath is null
+                ? null
+                : Path.GetDirectoryName(_executablePath);
+            if (!inspection.Exists
+                || _executablePath is null
+                || expectedWorkingDirectory is null
+                || !TryParseGroupAumid(appUserModelId, out var groupId)
+                || !EntryFileNamePolicy.IsValidGroupFileName(fileName)
+                || !string.Equals(
+                    inspection.Arguments,
+                    $"--group {groupId:D}",
+                    StringComparison.Ordinal)
+                || !string.Equals(
+                    inspection.TargetPath,
+                    _executablePath,
+                    StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(
+                    inspection.WorkingDirectory,
+                    expectedWorkingDirectory,
+                    StringComparison.OrdinalIgnoreCase))
             {
                 results.Add(
                     EntryShortcutSyncResult.RepairRequired(
                         shortcutPath,
-                        "An app-owned group shortcut has an invalid filename and was not deleted."));
+                        "An app-owned group shortcut is ambiguous or does not belong to this installation and was not deleted."));
                 continue;
             }
 
             pendingFileNames.Add(fileName);
         }
+    }
+
+    private static bool TryParseGroupAumid(
+        string appUserModelId,
+        out Guid groupId)
+    {
+        var suffix = appUserModelId[GroupAumid.Prefix.Length..];
+        if (!Guid.TryParseExact(suffix, "N", out groupId)
+            || groupId == Guid.Empty)
+        {
+            return false;
+        }
+
+        return string.Equals(
+            appUserModelId,
+            GroupAumid.For(groupId),
+            StringComparison.Ordinal);
     }
 
     public EntryShortcutInspection Inspect(string shortcutPath)
