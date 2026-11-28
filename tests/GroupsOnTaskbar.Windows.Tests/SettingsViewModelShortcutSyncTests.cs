@@ -100,6 +100,10 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.Equal(0, store.SaveCallCount);
         Assert.Empty(store.SavedConfigurations);
         Assert.True(viewModel.HasEntryShortcutSyncErrors);
+        Assert.StartsWith(
+            "Entry repair required.",
+            viewModel.ErrorMessage,
+            StringComparison.Ordinal);
         Assert.Single(viewModel.LastEntryShortcutSyncResults);
     }
 

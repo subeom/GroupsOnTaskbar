@@ -201,9 +201,19 @@ public sealed partial class SettingsWindow : Window
             var savedConfiguration = await ViewModel.SaveAsync();
             SaveCompleted?.Invoke(this, new SettingsSavedEventArgs(savedConfiguration));
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            ViewModel.SetErrorMessage($"Settings could not be saved. {exception.Message}");
+            var isEntryRepairError =
+                ViewModel.HasEntryShortcutSyncErrors
+                && !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)
+                && ViewModel.ErrorMessage.StartsWith(
+                    "Entry repair required.",
+                    StringComparison.Ordinal);
+            if (!isEntryRepairError)
+            {
+                ViewModel.SetErrorMessage(
+                    "Settings could not be saved. Review the application log and try again.");
+            }
         }
         finally
         {

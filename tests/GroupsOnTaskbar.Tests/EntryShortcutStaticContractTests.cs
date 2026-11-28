@@ -283,6 +283,56 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
+    public void Settings_save_preserves_entry_repair_error_banner()
+    {
+        var settingsWindowSource = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "SettingsWindow.xaml.cs"));
+        var saveHandler = settingsWindowSource.IndexOf(
+            "private async void OnSaveButtonClick",
+            StringComparison.Ordinal);
+        var catchStart = settingsWindowSource.IndexOf(
+            "catch",
+            saveHandler,
+            StringComparison.Ordinal);
+        var finallyStart = settingsWindowSource.IndexOf(
+            "finally",
+            catchStart,
+            StringComparison.Ordinal);
+        var catchSource =
+            settingsWindowSource[catchStart..finallyStart];
+        var repairGuard = catchSource.IndexOf(
+            "ViewModel.HasEntryShortcutSyncErrors",
+            StringComparison.Ordinal);
+        var genericError = catchSource.IndexOf(
+            "ViewModel.SetErrorMessage",
+            StringComparison.Ordinal);
+
+        Assert.True(saveHandler >= 0 && catchStart > saveHandler);
+        Assert.True(
+            repairGuard >= 0 && genericError > repairGuard);
+        Assert.Contains(
+            "!string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)",
+            catchSource,
+            StringComparison.Ordinal);
+        Assert.Matches(
+            @"ViewModel\.ErrorMessage\.StartsWith\(\s*"
+            + @"""Entry repair required\.""",
+            catchSource);
+        Assert.DoesNotContain(
+            ".Message",
+            catchSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Settings could not be saved. Review the application "
+            + "log and try again.",
+            catchSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Entry_shortcut_sync_uses_a_file_lease_and_non_link_artifacts()
     {
         var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
