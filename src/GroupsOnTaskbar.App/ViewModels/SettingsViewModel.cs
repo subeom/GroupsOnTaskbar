@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Models;
 using Microsoft.UI.Xaml;
@@ -8,6 +9,8 @@ namespace GroupsOnTaskbar.App.ViewModels;
 public sealed class SettingsViewModel : ObservableObject
 {
     private readonly SettingsSession _session;
+    private readonly IEntryShortcutSyncService? _entryShortcutSyncService;
+    private LauncherConfiguration _entryShortcutSyncBaseline;
     private SettingsGroupItemViewModel? _selectedGroup;
     private SettingsShortcutItemViewModel? _selectedShortcut;
     private string _groupNameInput = string.Empty;
@@ -16,8 +19,18 @@ public sealed class SettingsViewModel : ObservableObject
     private string? _errorMessage;
 
     public SettingsViewModel(SettingsSession session)
+        : this(session, null, null)
+    {
+    }
+
+    public SettingsViewModel(
+        SettingsSession session,
+        IEntryShortcutSyncService? entryShortcutSyncService,
+        LauncherConfiguration? previousConfiguration = null)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
+        _entryShortcutSyncService = entryShortcutSyncService;
+        _entryShortcutSyncBaseline = previousConfiguration ?? session.Snapshot;
         ReloadFromSession();
     }
 
@@ -86,6 +99,12 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     public bool HasErrorMessage => !string.IsNullOrWhiteSpace(ErrorMessage);
+
+    public bool HasEntryShortcutSyncErrors =>
+        LastEntryShortcutSyncResults.Any(
+            result => !result.IsSuccess);
+
+    public EntryShortcutSyncResult[] LastEntryShortcutSyncResults { get; private set; } = [];
 
     public bool CanApplyGroupName => SelectedGroup is not null && !string.IsNullOrWhiteSpace(GroupNameInput);
 
@@ -252,8 +271,38 @@ public sealed class SettingsViewModel : ObservableObject
 
     public async Task<LauncherConfiguration> SaveAsync(CancellationToken cancellationToken = default)
     {
+        var previousConfiguration = _entryShortcutSyncBaseline;
+        LastEntryShortcutSyncResults = [];
+        OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
+        OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
+
         var savedConfiguration = await _session.SaveAsync(cancellationToken);
         SyncSessionError();
+
+        if (_entryShortcutSyncService is not null)
+        {
+            LastEntryShortcutSyncResults =
+                _entryShortcutSyncService.SyncConfiguration(
+                    previousConfiguration,
+                    savedConfiguration);
+            OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
+            OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
+
+            var failureMessages = LastEntryShortcutSyncResults
+                .Where(result => !result.IsSuccess)
+                .Select(result => result.SafeMessage
+                    ?? "The Start shortcut could not be synchronized.")
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (failureMessages.Length > 0)
+            {
+                ErrorMessage =
+                    $"Entry repair required. {string.Join(" ", failureMessages)}";
+                return savedConfiguration;
+            }
+        }
+
+        _entryShortcutSyncBaseline = savedConfiguration;
         return savedConfiguration;
     }
 

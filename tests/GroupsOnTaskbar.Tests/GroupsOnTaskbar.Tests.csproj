@@ -15,6 +15,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\..\src\GroupsOnTaskbar.App\Services\EntryShortcutPaths.cs"
+             Link="EntryShortcutPaths.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\GroupsOnTaskbar.Core\GroupsOnTaskbar.Core.csproj" />
   </ItemGroup>
 </Project>

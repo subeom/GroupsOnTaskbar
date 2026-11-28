@@ -1,3 +1,4 @@
+using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.App.ViewModels;
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Models;
@@ -39,8 +40,19 @@ public sealed class SettingsWindowController
                 return;
             }
 
-            var session = new SettingsSession(_getCurrentConfiguration(), _groupStore);
-            var window = new SettingsWindow(new SettingsViewModel(session));
+            var currentConfiguration = _getCurrentConfiguration();
+            var session = new SettingsSession(currentConfiguration, _groupStore);
+            var entryShortcutService = new EntryShortcutService(
+                Environment.ProcessPath,
+                Path.Combine(
+                    AppContext.BaseDirectory,
+                    "Assets",
+                    "AppIcon.ico"));
+            var window = new SettingsWindow(
+                new SettingsViewModel(
+                    session,
+                    entryShortcutService,
+                    currentConfiguration));
             window.SaveCompleted += OnSaveCompleted;
             window.CancelRequested += OnCancelRequested;
             window.Closed += (_, _) => OnWindowClosed(window);
@@ -62,7 +74,10 @@ public sealed class SettingsWindowController
         }
 
         await _applySavedConfigurationAsync(e.Configuration);
-        window.Close();
+        if (!window.ViewModel.HasEntryShortcutSyncErrors)
+        {
+            window.Close();
+        }
     }
 
     private void OnCancelRequested(object? sender, EventArgs e)

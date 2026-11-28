@@ -82,6 +82,15 @@ Taskbar Groups stores per-user local data under:
 - Logs: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.log`
 - Previous log after rotation: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.previous.log`
 
+After settings are saved, the Manager and group entry shortcuts are synchronized
+under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Taskbar Groups`. Each
+group keeps its registered `.lnk` filename when renamed so its stable group GUID
+continues to identify the entry. The default installed runtime executable is
+`%LOCALAPPDATA%\Programs\Taskbar Groups\GroupsOnTaskbar.App.exe`.
+
+Taskbar pinning remains a manual user action. The app creates and repairs Start
+shortcuts but does not pin them to the taskbar or alter pinned-taskbar state.
+
 ## MVP limitations
 
 The current MVP intentionally does **not** provide:
