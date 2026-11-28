@@ -122,6 +122,98 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task SaveAndGetIfUnchangedAsync_AcceptsMigratedV1Atomically()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var path = Path.Combine(
+            temporaryDirectory.Path,
+            JsonGroupStore.SettingsFileName);
+        var legacy = new LegacyLauncherConfiguration(
+            LegacyLauncherConfiguration.SchemaVersionOne,
+            [
+                new LegacyAppGroup(
+                    Guid.NewGuid(),
+                    "Migrated",
+                    0,
+                    [
+                        new LegacyAppShortcut(
+                            Guid.NewGuid(),
+                            "Tool",
+                            @"C:\Apps\Tool.exe",
+                            0)
+                    ])
+            ]);
+        await File.WriteAllTextAsync(
+            path,
+            JsonSerializer.Serialize(
+                legacy,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+        var migrated = V1ConfigurationMigrator.Migrate(legacy);
+        var migratedState = await store.LoadStateAsync();
+        Assert.Equal(ConfigurationLoadKind.MigratedFromV1, migratedState.Kind);
+        Assert.Equal(migrated, migratedState.Configuration);
+        var next = migrated with
+        {
+            Groups =
+            [
+                .. migrated.Groups,
+                new AppGroup(Guid.NewGuid(), "Added", migrated.Groups.Length, [])
+            ]
+        };
+
+        var persisted = await store.SaveAndGetIfUnchangedAsync(
+            migrated,
+            next);
+
+        Assert.Equal(
+            ConfigurationValidator.Normalize(next),
+            persisted);
+        Assert.Equal(persisted, await store.LoadAsync());
+        Assert.Equal(
+            ConfigurationLoadKind.Loaded,
+            (await store.LoadStateAsync()).Kind);
+    }
+
+    [Fact]
+    public async Task SaveAndGetIfUnchangedAsync_HoldsWriterLeaseAcrossCheckAndCommit()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var initial = LauncherConfiguration.Empty;
+        var next = CreateConfiguration();
+        Task? competingSave = null;
+        var store = new JsonGroupStore(
+            temporaryDirectory.Path,
+            timeProvider: null,
+            testHooks: new JsonGroupStoreTestHooks
+            {
+                BeforeMove = (_, destination) =>
+                {
+                    if (destination.EndsWith(
+                        JsonGroupStore.SettingsFileName,
+                        StringComparison.Ordinal))
+                    {
+                        var writer = new JsonGroupStore(temporaryDirectory.Path);
+                        competingSave = Task.Run(
+                            () => writer.SaveAsync(next));
+                        Assert.False(competingSave.Wait(
+                            TimeSpan.FromMilliseconds(100)));
+                    }
+                }
+            });
+
+        var persisted = await store.SaveAndGetIfUnchangedAsync(
+            initial,
+            next);
+
+        Assert.Equal(
+            ConfigurationValidator.Normalize(next),
+            persisted);
+        await competingSave!;
+        Assert.Equal(persisted, await store.LoadAsync());
+    }
+
+    [Fact]
     public async Task LoadStateAsync_WithValidV2_ReturnsLoaded()
     {
         using var temporaryDirectory = new TemporaryDirectory();

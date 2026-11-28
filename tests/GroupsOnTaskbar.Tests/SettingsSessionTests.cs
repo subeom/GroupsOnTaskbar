@@ -144,21 +144,28 @@ public sealed class SettingsSessionTests
     }
 
     [Fact]
-    public async Task SaveAsync_ExpectedConfigurationRejectsMigratedSource()
+    public async Task SaveAsync_ExpectedConfigurationAcceptsMigratedSource()
     {
         var original = CreateConfiguration("Original");
         var store = new FakeGroupStore
         {
             LoadKind = ConfigurationLoadKind.MigratedFromV1,
-            LoadedConfiguration = original
+            LoadedConfiguration = original,
+            NormalizeOnSave = true
         };
         var session = CreateSession(original, store);
         Assert.NotNull(session.AddGroup("Local"));
 
-        await Assert.ThrowsAsync<IOException>(
-            () => session.SaveAsync(original));
+        var saved = await session.SaveAsync(original);
 
-        Assert.Equal(0, store.SaveCallCount);
+        Assert.Equal(1, store.SaveCallCount);
+        Assert.Equal(store.PersistedConfiguration, saved);
+        Assert.Contains(
+            saved.Groups,
+            group => group.Name == "Local");
+        Assert.Equal(
+            ParityFeatureRegistry.Current.Count,
+            saved.FeatureContractVersions.Length);
     }
 
     [Fact]

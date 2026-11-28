@@ -203,13 +203,7 @@ public sealed partial class SettingsWindow : Window
         }
         catch (Exception)
         {
-            var isEntryRepairError =
-                ViewModel.HasEntryShortcutSyncErrors
-                && !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)
-                && ViewModel.ErrorMessage.StartsWith(
-                    "Entry repair required.",
-                    StringComparison.Ordinal);
-            if (!isEntryRepairError)
+            if (!ViewModel.HasErrorMessage)
             {
                 ViewModel.SetErrorMessage(
                     "Settings could not be saved. Review the application log and try again.");

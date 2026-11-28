@@ -1,5 +1,6 @@
 using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.App.Services;
+using GroupsOnTaskbar.Core.Activation;
 using GroupsOnTaskbar.Core.Models;
 
 namespace GroupsOnTaskbar.Tests;
@@ -257,6 +258,111 @@ public sealed class EntryShortcutServiceGuardTests
             "latest launcher configuration",
             failure.SafeMessage!,
             StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SyncConfiguration_RemovesOnlyInspectedManagedOrphans()
+    {
+        using var files = new TestFiles();
+        var managedPath = Path.Combine(files.Root, "Managed-Orphan.lnk");
+        var unrelatedPath = Path.Combine(files.Root, "Unrelated.lnk");
+        File.WriteAllText(managedPath, "managed");
+        File.WriteAllText(unrelatedPath, "unrelated");
+        var service = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                InspectShortcutForReconciliation = path =>
+                    new EntryShortcutInspection(
+                        Exists: true,
+                        Path: path,
+                        TargetPath: files.ExecutablePath,
+                        Arguments: "--orphan",
+                        WorkingDirectory: files.Root,
+                        IconPath: files.IconPath,
+                        IconIndex: 0,
+                        Description: "Orphan",
+                        AppUserModelId: path == managedPath
+                            ? GroupAumid.Prefix + "deadbeef"
+                            : GroupAumid.Manager)
+            });
+
+        var results = service.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty);
+
+        Assert.False(File.Exists(managedPath));
+        Assert.True(File.Exists(unrelatedPath));
+        Assert.Contains(
+            results,
+            result => result.Path == managedPath
+                && result.IsSuccess);
+        Assert.Empty(
+            new EntryShortcutDeletionLedger(
+                files.DeletionLedgerPath).Load());
+    }
+
+    [Fact]
+    public void SyncConfiguration_InvalidManagedFilenameIsReportedNotDeleted()
+    {
+        using var files = new TestFiles();
+        var invalidPath = Path.Combine(files.Root, "CON.lnk");
+        File.WriteAllText(invalidPath, "managed");
+        var service = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                InspectShortcutForReconciliation = path =>
+                    new EntryShortcutInspection(
+                        Exists: true,
+                        Path: path,
+                        TargetPath: files.ExecutablePath,
+                        Arguments: "--orphan",
+                        WorkingDirectory: files.Root,
+                        IconPath: files.IconPath,
+                        IconIndex: 0,
+                        Description: "Orphan",
+                        AppUserModelId: GroupAumid.Prefix + "deadbeef")
+            });
+
+        var results = service.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty);
+
+        Assert.True(File.Exists(invalidPath));
+        Assert.Contains(
+            results,
+            result => result.Path == invalidPath
+                && result.Status == EntryShortcutSyncStatus.RepairRequired);
+        Assert.Empty(
+            new EntryShortcutDeletionLedger(
+                files.DeletionLedgerPath).Load());
+    }
+
+    [Fact]
+    public void SyncConfiguration_InspectionFailureIsNonfatal()
+    {
+        using var files = new TestFiles();
+        var suspectPath = Path.Combine(files.Root, "Suspect.lnk");
+        var unrelatedPath = Path.Combine(files.Root, "Unrelated.lnk");
+        File.WriteAllText(suspectPath, "suspect");
+        File.WriteAllText(unrelatedPath, "unrelated");
+        var service = files.CreateService(
+            new EntryShortcutServiceTestHooks
+            {
+                InspectShortcutForReconciliation = path =>
+                    throw new InvalidOperationException(
+                        $"cannot inspect {Path.GetFileName(path)}")
+            });
+
+        var results = service.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty);
+
+        Assert.True(File.Exists(suspectPath));
+        Assert.True(File.Exists(unrelatedPath));
+        Assert.Contains(
+            results,
+            result => result.Path == suspectPath
+                && result.Status == EntryShortcutSyncStatus.Failed);
     }
 
     private static byte[] WriteSentinel(string path)

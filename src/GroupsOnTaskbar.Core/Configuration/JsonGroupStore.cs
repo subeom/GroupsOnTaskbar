@@ -272,6 +272,53 @@ public sealed class JsonGroupStore : IGroupStore
             cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<LauncherConfiguration> SaveAndGetIfUnchangedAsync(
+        LauncherConfiguration expectedConfiguration,
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedConfiguration);
+        ArgumentNullException.ThrowIfNull(configuration);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        Directory.CreateDirectory(_rootPath);
+        await using var writerLease = await AcquireWriterLeaseAsync(
+            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await RecoverInterruptedResetAsync(
+                cancellationToken,
+                tolerateJournalCleanupFailure: true).ConfigureAwait(false);
+        }
+        catch (IOException exception)
+        {
+            throw new IOException(
+                "The saved settings could not be verified. Reopen Settings and try again.",
+                exception);
+        }
+
+        var loadState = await LoadStateUnderWriterLeaseAsync(
+            cancellationToken).ConfigureAwait(false);
+        var currentConfiguration = loadState.Kind switch
+        {
+            ConfigurationLoadKind.Missing => LauncherConfiguration.Empty,
+            ConfigurationLoadKind.Loaded
+                or ConfigurationLoadKind.MigratedFromV1
+                => loadState.Configuration,
+            _ => null
+        };
+        if (currentConfiguration is null
+            || !currentConfiguration.Equals(expectedConfiguration))
+        {
+            throw new IOException(
+                "The saved settings changed before this edit could be saved. Reopen Settings and try again.");
+        }
+
+        return await SaveCoreAsync(
+            configuration,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task<LauncherConfiguration> SaveCoreAsync(
         LauncherConfiguration configuration,
         CancellationToken cancellationToken,

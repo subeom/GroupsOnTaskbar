@@ -296,7 +296,7 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
-    public void Settings_save_preserves_entry_repair_error_banner()
+    public void Settings_save_preserves_existing_safe_error_message()
     {
         var settingsWindowSource = File.ReadAllText(
             RepositoryPathLocator.Get(
@@ -317,7 +317,7 @@ public sealed class EntryShortcutStaticContractTests
         var catchSource =
             settingsWindowSource[catchStart..finallyStart];
         var repairGuard = catchSource.IndexOf(
-            "ViewModel.HasEntryShortcutSyncErrors",
+            "!ViewModel.HasErrorMessage",
             StringComparison.Ordinal);
         var genericError = catchSource.IndexOf(
             "ViewModel.SetErrorMessage",
@@ -327,13 +327,9 @@ public sealed class EntryShortcutStaticContractTests
         Assert.True(
             repairGuard >= 0 && genericError > repairGuard);
         Assert.Contains(
-            "!string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)",
+            "if (!ViewModel.HasErrorMessage)",
             catchSource,
             StringComparison.Ordinal);
-        Assert.Matches(
-            @"ViewModel\.ErrorMessage\.StartsWith\(\s*"
-            + @"""Entry repair required\.""",
-            catchSource);
         Assert.DoesNotContain(
             ".Message",
             catchSource,

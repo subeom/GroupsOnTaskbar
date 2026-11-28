@@ -800,6 +800,32 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void SyncConfiguration_DeletesOrphanedManagedShortcut()
+    {
+        using var files = new TestFiles();
+        var orphan = CreateGroup(GroupId, "Orphan");
+        var orphanPath = Path.Combine(files.Root, orphan.EntryFileName);
+        var service = CreateService(files);
+        Assert.True(
+            service.CreateOrUpdate(
+                orphanPath,
+                files.ExecutablePath,
+                orphan,
+                files.IconPath).IsSuccess);
+
+        var results = service.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty);
+
+        Assert.Contains(
+            results,
+            result => result.Path == orphanPath
+                && result.IsSuccess);
+        Assert.False(File.Exists(orphanPath));
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
     public void MissingStartEnvironmentReturnsTypedFailureAtSynchronization()
     {
         using var files = new TestFiles();

@@ -98,6 +98,71 @@ public sealed class StartupConfigurationLoaderTests
     }
 
     [Fact]
+    public void SaveAndGetIfUnchangedAsync_RemainsDefaultInterfaceMethod()
+    {
+        var contractMethod = typeof(IGroupStore).GetMethod(
+            nameof(IGroupStore.SaveAndGetIfUnchangedAsync));
+        var implementationMethod = typeof(JsonGroupStore).GetMethod(
+            nameof(JsonGroupStore.SaveAndGetIfUnchangedAsync));
+
+        Assert.NotNull(contractMethod);
+        Assert.NotNull(implementationMethod);
+        Assert.False(contractMethod.IsAbstract);
+        Assert.Equal(
+            typeof(Task<LauncherConfiguration>),
+            contractMethod.ReturnType);
+        Assert.Equal(
+            typeof(Task<LauncherConfiguration>),
+            implementationMethod.ReturnType);
+    }
+
+    [Fact]
+    public async Task IGroupStoreDefaultSaveAndGetIfUnchangedAsync_AcceptsMigratedExpected()
+    {
+        var original = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "Migrated", 0, [])]);
+        var implementation = new MigratedLegacyGroupStore(original);
+        IGroupStore store = implementation;
+        var next = original with
+        {
+            Groups = [.. original.Groups, new AppGroup(
+                Guid.NewGuid(),
+                "Added",
+                1,
+                [])]
+        };
+
+        var saved = await store.SaveAndGetIfUnchangedAsync(
+            original,
+            next);
+
+        Assert.Same(next, saved);
+        Assert.Equal(1, implementation.SaveCallCount);
+        Assert.Equal(1, implementation.LoadCallCount);
+    }
+
+    [Fact]
+    public async Task IGroupStoreDefaultSaveAndGetIfUnchangedAsync_RejectsStaleExpected()
+    {
+        var original = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "Original", 0, [])]);
+        var stale = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "Stale", 0, [])]);
+        var implementation = new LegacyGroupStore(original);
+        IGroupStore store = implementation;
+
+        await Assert.ThrowsAsync<IOException>(
+            () => store.SaveAndGetIfUnchangedAsync(
+                stale,
+                LauncherConfiguration.Empty));
+
+        Assert.Equal(0, implementation.SaveCallCount);
+    }
+
+    [Fact]
     public async Task LoadAsync_WhenStoreLoadsV2_ReturnsConfiguration()
     {
         var expectedConfiguration = new LauncherConfiguration(
@@ -527,6 +592,45 @@ public sealed class StartupConfigurationLoaderTests
             BackUpAndResetCallCount++;
             return Task.FromResult("backup.json");
         }
+    }
+
+    private sealed class MigratedLegacyGroupStore(
+        LauncherConfiguration configuration) : IGroupStore
+    {
+        private LauncherConfiguration _configuration = configuration;
+
+        public int SaveCallCount { get; private set; }
+
+        public int LoadCallCount { get; private set; }
+
+        public Task<LauncherConfiguration> LoadAsync(
+            CancellationToken cancellationToken = default)
+        {
+            LoadCallCount++;
+            return Task.FromResult(_configuration);
+        }
+
+        public Task<ConfigurationLoadState> LoadStateAsync(
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(
+                new ConfigurationLoadState(
+                    ConfigurationLoadKind.MigratedFromV1,
+                    _configuration,
+                    "settings-v1.json",
+                    []));
+
+        public Task SaveAsync(
+            LauncherConfiguration saved,
+            CancellationToken cancellationToken = default)
+        {
+            SaveCallCount++;
+            _configuration = saved;
+            return Task.CompletedTask;
+        }
+
+        public Task<string> BackUpAndResetAsync(
+            CancellationToken cancellationToken = default)
+            => Task.FromResult("backup.json");
     }
 
     private sealed class LegacyCorruptGroupStore : IGroupStore

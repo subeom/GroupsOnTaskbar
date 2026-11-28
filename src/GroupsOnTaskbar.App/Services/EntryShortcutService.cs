@@ -618,6 +618,10 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 previous,
                 current,
                 discardCurrentDesiredEntries: true);
+            DiscoverOrphanedManagedShortcuts(
+                pendingFileNames,
+                current,
+                results);
             _deletionLedger.Save(pendingFileNames);
         }
         catch (Exception exception) when (
@@ -659,6 +663,88 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         }
 
         return [.. results];
+    }
+
+    private void DiscoverOrphanedManagedShortcuts(
+        HashSet<string> pendingFileNames,
+        LauncherConfiguration current,
+        List<EntryShortcutSyncResult> results)
+    {
+        if (_startFolderPath is null
+            || !Directory.Exists(_startFolderPath))
+        {
+            return;
+        }
+
+        var desiredFileNames = current.Groups
+            .Select(group => group.EntryFileName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string[] shortcutPaths;
+        try
+        {
+            shortcutPaths = Directory
+                .EnumerateFiles(
+                    _startFolderPath,
+                    "*.lnk",
+                    SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray();
+        }
+        catch (Exception exception) when (
+            EntryShortcutDeletionLedger.IsPersistenceException(exception))
+        {
+            results.Add(
+                EntryShortcutSyncResult.Failed(
+                    _startFolderPath,
+                    exception,
+                    "The Start folder could not be checked for orphaned managed shortcuts."));
+            return;
+        }
+
+        foreach (var shortcutPath in shortcutPaths)
+        {
+            var fileName = Path.GetFileName(shortcutPath);
+            if (EntryFileNamePolicy.IsManagerFileName(fileName)
+                || desiredFileNames.Contains(fileName))
+            {
+                continue;
+            }
+
+            EntryShortcutInspection inspection;
+            try
+            {
+                inspection = _testHooks?.InspectShortcutForReconciliation
+                    ?.Invoke(shortcutPath)
+                    ?? Inspect(shortcutPath);
+            }
+            catch (Exception exception)
+            {
+                results.Add(
+                    EntryShortcutSyncResult.Failed(
+                        shortcutPath,
+                        exception,
+                        "A possible orphaned Start shortcut could not be inspected."));
+                continue;
+            }
+
+            if (!inspection.AppUserModelId?.StartsWith(
+                GroupAumid.Prefix,
+                StringComparison.Ordinal) == true)
+            {
+                continue;
+            }
+
+            if (!EntryFileNamePolicy.IsValidGroupFileName(fileName))
+            {
+                results.Add(
+                    EntryShortcutSyncResult.RepairRequired(
+                        shortcutPath,
+                        "An app-owned group shortcut has an invalid filename and was not deleted."));
+                continue;
+            }
+
+            pendingFileNames.Add(fileName);
+        }
     }
 
     public EntryShortcutInspection Inspect(string shortcutPath)
@@ -1927,6 +2013,9 @@ internal sealed class EntryShortcutServiceTestHooks
     public Action? BeforeSyncLeaseAcquire { get; init; }
 
     public Action<string>? BeforeTransactionArtifactDelete { get; init; }
+
+    public Func<string, EntryShortcutInspection>?
+        InspectShortcutForReconciliation { get; init; }
 
     public TimeSpan? SyncLeaseTimeout { get; init; }
 }

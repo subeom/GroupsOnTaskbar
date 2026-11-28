@@ -92,40 +92,11 @@ public sealed class SettingsSession
 
         try
         {
-            ConfigurationLoadState? loadState;
-            try
-            {
-                loadState = await _groupStore
-                    .LoadStateAsync(cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                throw new IOException(
-                    "The saved settings could not be verified. Reopen Settings and try again.",
-                    exception);
-            }
-
-            var currentConfiguration = loadState?.Kind switch
-            {
-                ConfigurationLoadKind.Missing => LauncherConfiguration.Empty,
-                ConfigurationLoadKind.Loaded => loadState.Configuration,
-                _ => null
-            };
-            if (loadState is null
-                || currentConfiguration is null
-                || !currentConfiguration.Equals(expectedConfiguration))
-            {
-                throw new IOException(
-                    "The saved settings changed before this edit could be saved. Reopen Settings and try again.");
-            }
-
             return await _groupStore
-                .SaveAndGetAsync(snapshot, cancellationToken)
+                .SaveAndGetIfUnchangedAsync(
+                    expectedConfiguration,
+                    snapshot,
+                    cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception exception)
