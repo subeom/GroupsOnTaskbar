@@ -272,38 +272,73 @@ public sealed class SettingsViewModel : ObservableObject
     public async Task<LauncherConfiguration> SaveAsync(CancellationToken cancellationToken = default)
     {
         var previousConfiguration = _entryShortcutSyncBaseline;
+        var nextConfiguration = _session.Snapshot;
         LastEntryShortcutSyncResults = [];
         OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
         OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
 
-        var savedConfiguration = await _session.SaveAsync(cancellationToken);
-        SyncSessionError();
-
         if (_entryShortcutSyncService is not null)
         {
-            LastEntryShortcutSyncResults =
-                _entryShortcutSyncService.SyncConfiguration(
+            var stagingResult =
+                _entryShortcutSyncService.StageDeletionIntents(
                     previousConfiguration,
-                    savedConfiguration);
+                    nextConfiguration);
+            LastEntryShortcutSyncResults = [stagingResult];
             OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
             OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
 
-            var failureMessages = LastEntryShortcutSyncResults
-                .Where(result => !result.IsSuccess)
-                .Select(result => result.SafeMessage
-                    ?? "The Start shortcut could not be synchronized.")
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
-            if (failureMessages.Length > 0)
+            if (!stagingResult.IsSuccess)
             {
-                ErrorMessage =
-                    $"Entry repair required. {string.Join(" ", failureMessages)}";
-                return savedConfiguration;
+                var message = stagingResult.SafeMessage
+                    ?? "Pending Start shortcut deletions could not be recorded.";
+                ErrorMessage = $"Entry repair required. {message}";
+                throw new IOException(message);
             }
         }
 
-        _entryShortcutSyncBaseline = savedConfiguration;
-        return savedConfiguration;
+        LauncherConfiguration savedConfiguration;
+        try
+        {
+            savedConfiguration = await _session.SaveAsync(cancellationToken);
+        }
+        catch
+        {
+            SyncSessionError();
+            throw;
+        }
+
+        SyncSessionError();
+        try
+        {
+            if (_entryShortcutSyncService is not null)
+            {
+                LastEntryShortcutSyncResults =
+                    _entryShortcutSyncService.SyncConfiguration(
+                        previousConfiguration,
+                        savedConfiguration);
+                OnPropertyChanged(nameof(LastEntryShortcutSyncResults));
+                OnPropertyChanged(nameof(HasEntryShortcutSyncErrors));
+
+                var failureMessages = LastEntryShortcutSyncResults
+                    .Where(result => !result.IsSuccess)
+                    .Select(result => result.SafeMessage
+                        ?? "The Start shortcut could not be synchronized.")
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                if (failureMessages.Length > 0)
+                {
+                    ErrorMessage =
+                        $"Entry repair required. {string.Join(" ", failureMessages)}";
+                    return savedConfiguration;
+                }
+            }
+
+            return savedConfiguration;
+        }
+        finally
+        {
+            _entryShortcutSyncBaseline = savedConfiguration;
+        }
     }
 
     public void Cancel()

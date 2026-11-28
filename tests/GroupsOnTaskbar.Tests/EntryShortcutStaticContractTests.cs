@@ -254,6 +254,74 @@ public sealed class EntryShortcutStaticContractTests
     }
 
     [Fact]
+    public void Entry_shortcut_settings_stage_deletions_before_persisting()
+    {
+        var settingsSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ViewModels",
+            "SettingsViewModel.cs"));
+        var stage = settingsSource.IndexOf(
+            "StageDeletionIntents(",
+            StringComparison.Ordinal);
+        var save = settingsSource.IndexOf(
+            "await _session.SaveAsync(",
+            StringComparison.Ordinal);
+        var sync = settingsSource.IndexOf(
+            "SyncConfiguration(",
+            StringComparison.Ordinal);
+        var advance = settingsSource.IndexOf(
+            "_entryShortcutSyncBaseline = savedConfiguration;",
+            StringComparison.Ordinal);
+
+        Assert.True(stage >= 0 && stage < save && save < sync);
+        Assert.True(save < sync && sync < advance);
+        Assert.Contains(
+            "throw new IOException(message);",
+            settingsSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Entry_shortcut_sync_uses_a_file_lease_and_non_link_artifacts()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutService.cs"));
+
+        Assert.Contains(
+            "FileShare.None",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\"entry-shortcut-sync.lock\"",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "AcquireSyncLease()",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "StageDeletionIntents(",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "\".entry-shortcut-*.tmp\"",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "\"tmp.lnk\"",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "\"rollback.lnk\"",
+            serviceSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Entry_shortcut_sync_never_automates_taskbar_pinning()
     {
         var appSource = Directory
@@ -299,6 +367,10 @@ public sealed class EntryShortcutStaticContractTests
             StringComparison.Ordinal);
         Assert.Contains(
             @"%LOCALAPPDATA%\GroupsOnTaskbar\entry-shortcut-deletions.json",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            @"%LOCALAPPDATA%\GroupsOnTaskbar\entry-shortcut-sync.lock",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(

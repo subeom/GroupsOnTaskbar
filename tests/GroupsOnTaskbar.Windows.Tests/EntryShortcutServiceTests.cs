@@ -121,6 +121,9 @@ public sealed class EntryShortcutServiceTests
         Assert.Empty(Directory.GetFiles(
             files.Root,
             $"*.{EntryShortcutService.RollbackLinkExtension}"));
+        Assert.Empty(Directory.GetFiles(
+            files.Root,
+            ".entry-shortcut-*.lnk"));
     }
 
     [Fact]
@@ -430,6 +433,24 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void Constructor_UsesLocalApplicationDataSyncLeaseByDefault()
+    {
+        using var files = new TestFiles();
+        var service = new EntryShortcutService(
+            files.ExecutablePath,
+            files.IconPath,
+            files.Root);
+
+        Assert.Equal(
+            Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.LocalApplicationData),
+                "GroupsOnTaskbar",
+                "entry-shortcut-sync.lock"),
+            service.SyncLeasePath);
+    }
+
+    [Fact]
     public void DeletionLedger_RoundTripsExactValidatedFileNames()
     {
         using var files = new TestFiles();
@@ -465,6 +486,139 @@ public sealed class EntryShortcutServiceTests
             files.DeletionLedgerPath);
 
         Assert.Throws<InvalidDataException>(ledger.Load);
+    }
+
+    [Fact]
+    public void StageDeletionIntents_UnionsExactRemovedNamesDurably()
+    {
+        using var files = new TestFiles();
+        var pending = CreateGroup(
+            Guid.Parse("11111111-1111-1111-1111-111111111111"),
+            "Pending");
+        var removed = CreateGroup(GroupId, "Removed");
+        var retained = CreateGroup(
+            Guid.Parse("22222222-2222-2222-2222-222222222222"),
+            "Retained");
+        new EntryShortcutDeletionLedger(files.DeletionLedgerPath)
+            .Save([pending.EntryFileName]);
+        var service = CreateService(files);
+
+        var result = service.StageDeletionIntents(
+            Configuration(removed, retained),
+            Configuration(retained));
+
+        Assert.Equal(EntryShortcutSyncStatus.Updated, result.Status);
+        Assert.Equal(
+            new[]
+            {
+                pending.EntryFileName,
+                removed.EntryFileName
+            }.Order(StringComparer.Ordinal),
+            ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
+    public void StageDeletionIntents_DoesNotClearPendingIntentBeforeConfigSave()
+    {
+        using var files = new TestFiles();
+        var pending = CreateGroup(GroupId, "Pending");
+        new EntryShortcutDeletionLedger(files.DeletionLedgerPath)
+            .Save([pending.EntryFileName]);
+        var service = CreateService(files);
+
+        var result = service.StageDeletionIntents(
+            LauncherConfiguration.Empty,
+            Configuration(pending));
+
+        Assert.Equal(EntryShortcutSyncStatus.Unchanged, result.Status);
+        Assert.Equal(
+            [pending.EntryFileName],
+            ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
+    public void StageDeletionIntents_NeverStagesManagerFilename()
+    {
+        using var files = new TestFiles();
+        var managerCollision = new AppGroup(
+            GroupId,
+            "Manager",
+            0,
+            EntryShortcutPaths.ManagerFileName,
+            [],
+            GroupIconAppearance.Default);
+        var service = CreateService(files);
+
+        var result = service.StageDeletionIntents(
+            Configuration(managerCollision),
+            LauncherConfiguration.Empty);
+
+        Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
+        Assert.Equal("InvalidDataException", result.ExceptionType);
+        Assert.False(File.Exists(files.DeletionLedgerPath));
+    }
+
+    [Fact]
+    public void StageDeletionIntents_LoadOrSaveFailureReturnsTypedFailure()
+    {
+        using var files = new TestFiles();
+        var removed = CreateGroup(GroupId, "Removed");
+        Directory.CreateDirectory(files.DeletionLedgerPath);
+        var service = CreateService(files);
+
+        var result = service.StageDeletionIntents(
+            Configuration(removed),
+            LauncherConfiguration.Empty);
+
+        Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
+        Assert.Equal("IOException", result.ExceptionType);
+    }
+
+    [Fact]
+    public async Task StageDeletionIntents_UsesExclusiveFileLease()
+    {
+        using var files = new TestFiles();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var removed = CreateGroup(GroupId, "Removed");
+        var firstService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeSyncStep = () =>
+                {
+                    entered.Set();
+                    release.Wait();
+                }
+            });
+        var secondService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                SyncLeaseTimeout = TimeSpan.FromMilliseconds(100)
+            });
+        var first = Task.Run(
+            () => firstService.StageDeletionIntents(
+                Configuration(removed),
+                LauncherConfiguration.Empty));
+
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+
+            var second = secondService.StageDeletionIntents(
+                LauncherConfiguration.Empty,
+                LauncherConfiguration.Empty);
+
+            Assert.Equal(EntryShortcutSyncStatus.Failed, second.Status);
+            Assert.Equal("IOException", second.ExceptionType);
+            Assert.Equal(firstService.SyncLeasePath, second.Path);
+        }
+        finally
+        {
+            release.Set();
+            Assert.True((await first).IsSuccess);
+        }
     }
 
     [Fact]
@@ -527,6 +681,33 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void Delete_WhenShortcutIsReadOnlySurfacesPermissionFailure()
+    {
+        using var files = new TestFiles();
+        var group = CreateGroup(GroupId, "Work");
+        var outputPath = Path.Combine(files.Root, group.EntryFileName);
+        File.WriteAllText(outputPath, "read-only shortcut");
+        File.SetAttributes(outputPath, FileAttributes.ReadOnly);
+        var service = CreateService(files);
+
+        try
+        {
+            var result = service.Delete(group.EntryFileName);
+
+            Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
+            Assert.Equal("UnauthorizedAccessException", result.ExceptionType);
+            Assert.True(File.Exists(outputPath));
+        }
+        finally
+        {
+            if (File.Exists(outputPath))
+            {
+                File.SetAttributes(outputPath, FileAttributes.Normal);
+            }
+        }
+    }
+
+    [Fact]
     public void SyncConfiguration_UpdatesManagerGroupsAndExactDeletedEntry()
     {
         using var files = new TestFiles();
@@ -563,6 +744,122 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void SyncConfiguration_CleansAbandonedTransactionFiles()
+    {
+        using var files = new TestFiles();
+        var temporaryPath = Path.Combine(
+            files.Root,
+            $".entry-shortcut-{Guid.NewGuid():N}.tmp");
+        var rollbackPath = Path.Combine(
+            files.Root,
+            $".entry-shortcut-{Guid.NewGuid():N}.rollback.tmp");
+        File.WriteAllText(temporaryPath, "abandoned temporary");
+        File.WriteAllText(rollbackPath, "abandoned rollback");
+        var service = CreateService(files);
+
+        var results = service.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty);
+
+        Assert.All(results, result => Assert.True(result.IsSuccess));
+        Assert.False(File.Exists(temporaryPath));
+        Assert.False(File.Exists(rollbackPath));
+        Assert.Empty(Directory.GetFiles(
+            files.Root,
+            ".entry-shortcut-*.lnk"));
+    }
+
+    [Fact]
+    public void SyncConfiguration_CleanupFailureIsReportedWithoutStoppingDeletion()
+    {
+        using var files = new TestFiles();
+        var removed = CreateGroup(GroupId, "Removed");
+        var previous = Configuration(removed);
+        var initialService = CreateService(files);
+        Assert.All(
+            initialService.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                previous),
+            result => Assert.True(result.IsSuccess));
+        Assert.True(
+            initialService.StageDeletionIntents(
+                previous,
+                LauncherConfiguration.Empty).IsSuccess);
+        var temporaryPath = Path.Combine(
+            files.Root,
+            $".entry-shortcut-{Guid.NewGuid():N}.tmp");
+        var rollbackPath = Path.Combine(
+            files.Root,
+            $".entry-shortcut-{Guid.NewGuid():N}.rollback.tmp");
+        File.WriteAllText(temporaryPath, "abandoned temporary");
+        File.WriteAllText(rollbackPath, "blocked rollback");
+        var cleanupFailingService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeTransactionArtifactDelete = path =>
+                {
+                    if (path.EndsWith(
+                        ".rollback.tmp",
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new IOException(
+                            "simulated abandoned rollback cleanup failure");
+                    }
+                }
+            });
+
+        var results = cleanupFailingService.SyncConfiguration(
+            previous,
+            LauncherConfiguration.Empty);
+
+        var cleanupFailure = Assert.Single(
+            results,
+            result => result.Path == rollbackPath
+                && !result.IsSuccess);
+        Assert.Equal(EntryShortcutSyncStatus.Failed, cleanupFailure.Status);
+        Assert.False(File.Exists(temporaryPath));
+        Assert.True(File.Exists(rollbackPath));
+        Assert.False(File.Exists(
+            Path.Combine(files.Root, removed.EntryFileName)));
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
+    public void StageThenConfigSaveFailureAllowsNextSyncToDeleteOldEntry()
+    {
+        using var files = new TestFiles();
+        var removed = CreateGroup(GroupId, "Removed");
+        var previous = Configuration(removed);
+        var service = CreateService(files);
+        Assert.All(
+            service.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                previous),
+            result => Assert.True(result.IsSuccess));
+        var shortcutPath = Path.Combine(files.Root, removed.EntryFileName);
+
+        var staged = service.StageDeletionIntents(
+            previous,
+            LauncherConfiguration.Empty);
+
+        Assert.True(staged.IsSuccess);
+        Assert.Equal([removed.EntryFileName], ReadLedgerEntryFileNames(files));
+        Assert.True(File.Exists(shortcutPath));
+
+        var nextSync = service.SyncConfiguration(
+            previous,
+            LauncherConfiguration.Empty);
+
+        Assert.True(
+            Assert.Single(
+                nextSync,
+                result => result.Path == shortcutPath).IsSuccess);
+        Assert.False(File.Exists(shortcutPath));
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
     public void SyncConfiguration_RestartRetriesDirectoryBlockedDeletion()
     {
         using var files = new TestFiles();
@@ -578,6 +875,10 @@ public sealed class EntryShortcutServiceTests
         var originalBytes = File.ReadAllBytes(shortcutPath);
         File.Delete(shortcutPath);
         Directory.CreateDirectory(shortcutPath);
+        Assert.True(
+            firstService.StageDeletionIntents(
+                previous,
+                LauncherConfiguration.Empty).IsSuccess);
 
         var firstRetry = firstService.SyncConfiguration(
             previous,
@@ -677,6 +978,7 @@ public sealed class EntryShortcutServiceTests
             Path.Combine(
                 blockedParent,
                 "entry-shortcut-deletions.json"),
+            Path.Combine(files.Root, "entry-shortcut-sync.lock"),
             testHooks: null);
 
         var results = failingService.SyncConfiguration(

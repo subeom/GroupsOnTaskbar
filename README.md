@@ -80,6 +80,7 @@ Taskbar Groups stores per-user local data under:
 
 - Configuration: `%LOCALAPPDATA%\GroupsOnTaskbar\settings-v1.json`
 - Pending Start-entry deletions: `%LOCALAPPDATA%\GroupsOnTaskbar\entry-shortcut-deletions.json`
+- Start-entry synchronization lease: `%LOCALAPPDATA%\GroupsOnTaskbar\entry-shortcut-sync.lock`
 - Logs: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.log`
 - Previous log after rotation: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.previous.log`
 

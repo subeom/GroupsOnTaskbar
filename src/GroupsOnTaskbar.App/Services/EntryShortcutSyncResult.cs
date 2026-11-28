@@ -99,6 +99,10 @@ public sealed record EntryShortcutSyncResult(
 
 public interface IEntryShortcutSyncService
 {
+    EntryShortcutSyncResult StageDeletionIntents(
+        LauncherConfiguration previous,
+        LauncherConfiguration next);
+
     EntryShortcutSyncResult[] SyncConfiguration(
         LauncherConfiguration previous,
         LauncherConfiguration current,
