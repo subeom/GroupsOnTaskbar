@@ -17,7 +17,10 @@ public sealed class SettingsViewModel : ObservableObject
     private string _shortcutDisplayNameInput = string.Empty;
     private string _selectedShortcutTargetPath = string.Empty;
     private string? _sessionErrorMessage;
+    private long _sessionErrorVersion;
     private string? _entryShortcutRepairMessage;
+    private long _entryShortcutRepairVersion;
+    private long _latestErrorVersion;
     private bool _isSaving;
 
     public SettingsViewModel(SettingsSession session)
@@ -113,8 +116,25 @@ public sealed class SettingsViewModel : ObservableObject
         private set => SetProperty(ref _selectedShortcutTargetPath, value);
     }
 
-    public string? ErrorMessage =>
-        _entryShortcutRepairMessage ?? _sessionErrorMessage;
+    public string? ErrorMessage
+    {
+        get
+        {
+            if (_sessionErrorMessage is null)
+            {
+                return _entryShortcutRepairMessage;
+            }
+
+            if (_entryShortcutRepairMessage is null)
+            {
+                return _sessionErrorMessage;
+            }
+
+            return _sessionErrorVersion > _entryShortcutRepairVersion
+                ? _sessionErrorMessage
+                : _entryShortcutRepairMessage;
+        }
+    }
 
     public bool IsSaving
     {
@@ -424,7 +444,7 @@ public sealed class SettingsViewModel : ObservableObject
                 {
                     var message = transaction.StageResult.SafeMessage
                         ?? "Pending Start shortcut deletions could not be recorded.";
-                    SetEntryShortcutRepairMessage(
+                    SetRepairError(
                         $"Entry repair required. {message}");
                     throw new IOException(message);
                 }
@@ -446,13 +466,13 @@ public sealed class SettingsViewModel : ObservableObject
                     .ToArray();
                 if (failureMessages.Length > 0)
                 {
-                    SetEntryShortcutRepairMessage(
+                    SetRepairError(
                         $"Entry repair required. {string.Join(" ", failureMessages)}");
                     return savedConfiguration;
                 }
             }
 
-            SetEntryShortcutRepairMessage(null);
+            SetRepairError(null);
             return savedConfiguration;
         }
         finally
@@ -475,13 +495,13 @@ public sealed class SettingsViewModel : ObservableObject
 
     public void ClearErrorMessage()
     {
-        SetSessionErrorMessage(null);
-        SetEntryShortcutRepairMessage(null);
+        SetSessionError(null);
+        SetRepairError(null);
     }
 
     public void SetErrorMessage(string message)
     {
-        SetSessionErrorMessage(message);
+        SetSessionError(message);
     }
 
     private void ReloadFromSession(Guid? preferredGroupId = null, Guid? preferredShortcutId = null)
@@ -536,12 +556,12 @@ public sealed class SettingsViewModel : ObservableObject
 
     private void SetSelectionError(string message)
     {
-        SetSessionErrorMessage(message);
+        SetSessionError(message);
     }
 
     private void SyncSessionError()
     {
-        SetSessionErrorMessage(_session.ErrorMessage);
+        SetSessionError(_session.ErrorMessage);
     }
 
     private void RaiseGroupCommandStateChanged()
@@ -570,37 +590,45 @@ public sealed class SettingsViewModel : ObservableObject
             return false;
         }
 
-        SetSessionErrorMessage("Settings are saving; wait for the current save to finish.");
+        SetSessionError("Settings are saving; wait for the current save to finish.");
         return true;
     }
 
-    private void SetSessionErrorMessage(string? message)
+    private void SetSessionError(string? message)
     {
         var previous = ErrorMessage;
-        if (_sessionErrorMessage == message)
-        {
-            return;
-        }
+        var previousVersion = GetLatestErrorVersion();
 
         _sessionErrorMessage = message;
-        RaiseErrorStateChanged(previous);
+        _sessionErrorVersion = message is null
+            ? 0
+            : ++_latestErrorVersion;
+        RaiseErrorStateChanged(previous, previousVersion);
     }
 
-    private void SetEntryShortcutRepairMessage(string? message)
+    private void SetRepairError(string? message)
     {
         var previous = ErrorMessage;
-        if (_entryShortcutRepairMessage == message)
-        {
-            return;
-        }
+        var previousVersion = GetLatestErrorVersion();
 
         _entryShortcutRepairMessage = message;
-        RaiseErrorStateChanged(previous);
+        _entryShortcutRepairVersion = message is null
+            ? 0
+            : ++_latestErrorVersion;
+        RaiseErrorStateChanged(previous, previousVersion);
     }
 
-    private void RaiseErrorStateChanged(string? previous)
+    private long GetLatestErrorVersion()
     {
-        if (previous == ErrorMessage)
+        return Math.Max(
+            _sessionErrorVersion,
+            _entryShortcutRepairVersion);
+    }
+
+    private void RaiseErrorStateChanged(string? previous, long previousVersion)
+    {
+        if (previous == ErrorMessage
+            && previousVersion == GetLatestErrorVersion())
         {
             return;
         }

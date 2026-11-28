@@ -284,6 +284,59 @@ public sealed class SettingsViewModelShortcutSyncTests
     }
 
     [Fact]
+    public async Task SaveAsync_StaleStoreErrorSupersedesExistingRepairError()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous);
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService
+        {
+            Result = EntryShortcutSyncResult.RepairRequired(
+                @"C:\Start\Taskbar Groups\Added.lnk",
+                "The shortcut needs repair.")
+        };
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Added";
+        viewModel.AddGroup();
+        var saved = await viewModel.SaveAsync();
+        Assert.StartsWith(
+            "Entry repair required.",
+            viewModel.ErrorMessage,
+            StringComparison.Ordinal);
+
+        viewModel.GroupNameInput = "Renamed";
+        viewModel.ApplyGroupName();
+        store.ReplacePersistedConfiguration(
+            saved with
+            {
+                Groups =
+                [
+                    new AppGroup(
+                        Guid.NewGuid(),
+                        "External",
+                        0,
+                        [])
+                ]
+            });
+
+        var exception = await Assert.ThrowsAsync<IOException>(
+            () => viewModel.SaveAsync());
+
+        Assert.Contains(
+            "changed",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(
+            "changed",
+            viewModel.ErrorMessage,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(
+            "Entry repair required.",
+            viewModel.ErrorMessage,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SaveAsync_AdvancesBaselineAfterMixedSyncFailure()
     {
         var retained = new AppGroup(
@@ -341,7 +394,7 @@ public sealed class SettingsViewModelShortcutSyncTests
     }
 
     [Fact]
-    public async Task SaveAsync_SuccessfulEditPreservesRepairUntilSuccessfulSync()
+    public async Task SaveAsync_SuccessfulEditPreservesRepairWithoutSessionError()
     {
         var previous = LauncherConfiguration.Empty;
         var store = new RecordingGroupStore(previous);
@@ -374,6 +427,35 @@ public sealed class SettingsViewModelShortcutSyncTests
 
         Assert.Equal(repairMessage, viewModel.ErrorMessage);
         Assert.True(viewModel.HasErrorMessage);
+    }
+
+    [Fact]
+    public async Task SaveAsync_SuccessfulSyncRetryClearsRepair()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous);
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService
+        {
+            SyncResults =
+            [
+                EntryShortcutSyncResult.RepairRequired(
+                    @"C:\Start\Taskbar Groups\Added.lnk",
+                    "The shortcut needs repair."),
+                EntryShortcutSyncResult.Unchanged(
+                    @"C:\Start\Taskbar Groups\Added.lnk")
+            ]
+        };
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Added";
+        viewModel.AddGroup();
+
+        await viewModel.SaveAsync();
+
+        Assert.StartsWith(
+            "Entry repair required.",
+            viewModel.ErrorMessage,
+            StringComparison.Ordinal);
 
         await viewModel.SaveAsync();
 
@@ -511,6 +593,12 @@ public sealed class SettingsViewModelShortcutSyncTests
         public Func<Task>? BeforeSaveAsync { get; init; }
 
         public LauncherConfiguration PersistedConfiguration { get; private set; }
+
+        public void ReplacePersistedConfiguration(
+            LauncherConfiguration configuration)
+        {
+            PersistedConfiguration = configuration;
+        }
 
         public Task<string> BackUpAndResetAsync(
             CancellationToken cancellationToken = default)
