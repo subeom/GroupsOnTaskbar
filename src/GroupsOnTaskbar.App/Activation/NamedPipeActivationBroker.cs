@@ -11,14 +11,19 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
 {
     public const int MaxFramePayloadBytes = 32 * 1024;
 
+    private const int MaxRetainedDispatches = 1024;
     private static readonly TimeSpan ConnectionLifetime =
         TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan CompletedDispatchRetention =
+        TimeSpan.FromMinutes(5);
     private static readonly TimeSpan TrailingDataProbeTimeout =
         TimeSpan.FromMilliseconds(10);
     private static readonly TimeSpan MaximumFutureSkew =
         TimeSpan.FromMinutes(5);
 
     private readonly object _gate = new();
+    private readonly object _dispatchGate = new();
+    private readonly Dictionary<Guid, DispatchEntry> _dispatches = new();
     private readonly string _sid;
     private readonly Guid? _groupId;
     private readonly string _pipeName;
@@ -37,7 +42,10 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
             : BrokerIdentity.GroupPipeName(_sid, groupId.Value);
     }
 
-    public event Func<ActivationRequest, Task<ActivationResponse>>? RequestReceived;
+    public event Func<
+        ActivationRequest,
+        CancellationToken,
+        Task<ActivationResponse>>? RequestReceived;
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -234,7 +242,8 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
                     connectionCancellation.CancelAfter(ConnectionLifetime);
                     await ProcessConnectionAsync(
                         server,
-                        connectionCancellation.Token).ConfigureAwait(false);
+                        connectionCancellation.Token,
+                        cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                     when (cancellationToken.IsCancellationRequested)
@@ -271,12 +280,13 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
 
     private async Task ProcessConnectionAsync(
         NamedPipeServerStream server,
-        CancellationToken cancellationToken)
+        CancellationToken connectionCancellationToken,
+        CancellationToken brokerCancellationToken)
     {
         ActivationResponse response;
         var frame = await ReadFrameAsync(
             server,
-            cancellationToken).ConfigureAwait(false);
+            connectionCancellationToken).ConfigureAwait(false);
         if (frame.Error is not null)
         {
             response = ActivationResponse.Rejected(Guid.Empty, frame.Error);
@@ -311,19 +321,21 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
             {
                 response = await DispatchAsync(
                     request,
-                    cancellationToken).ConfigureAwait(false);
+                    connectionCancellationToken,
+                    brokerCancellationToken).ConfigureAwait(false);
             }
         }
 
         await WriteFrameAsync(
             server,
             response,
-            cancellationToken).ConfigureAwait(false);
+            connectionCancellationToken).ConfigureAwait(false);
     }
 
     private async Task<ActivationResponse> DispatchAsync(
         ActivationRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken connectionCancellationToken,
+        CancellationToken brokerCancellationToken)
     {
         var handler = RequestReceived;
         if (handler is null)
@@ -335,8 +347,86 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
 
         try
         {
-            var response = await handler(request).WaitAsync(
-                cancellationToken).ConfigureAwait(false);
+            var dispatchTask = GetOrCreateDispatchTask(
+                request,
+                handler,
+                brokerCancellationToken);
+            return await dispatchTask.WaitAsync(
+                connectionCancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+            when (connectionCancellationToken.IsCancellationRequested
+                || brokerCancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return ActivationResponse.Rejected(
+                request.ActivationId,
+                "The activation handler failed.");
+        }
+    }
+
+    private Task<ActivationResponse> GetOrCreateDispatchTask(
+        ActivationRequest request,
+        Func<
+            ActivationRequest,
+            CancellationToken,
+            Task<ActivationResponse>> handler,
+        CancellationToken brokerCancellationToken)
+    {
+        Task<ActivationResponse>? overflowResponse = null;
+        DispatchEntry? entry = null;
+        lock (_dispatchGate)
+        {
+            PruneExpiredDispatchesUnsafe(DateTimeOffset.UtcNow);
+            if (_dispatches.TryGetValue(request.ActivationId, out var existing))
+            {
+                entry = existing;
+            }
+            else
+            {
+                PruneCompletedDispatchesUnsafe();
+                if (_dispatches.Count >= MaxRetainedDispatches)
+                {
+                    overflowResponse = Task.FromResult(
+                        ActivationResponse.Rejected(
+                            request.ActivationId,
+                            "The activation broker is busy."));
+                }
+                else
+                {
+                    entry = new DispatchEntry(
+                        dispatch =>
+                            CompleteDispatchAsync(
+                                dispatch,
+                                handler,
+                                request,
+                                brokerCancellationToken));
+                    _dispatches.Add(request.ActivationId, entry);
+                }
+            }
+        }
+
+        return overflowResponse
+            ?? entry!.Response.Value;
+    }
+
+    private async Task<ActivationResponse> CompleteDispatchAsync(
+        DispatchEntry entry,
+        Func<
+            ActivationRequest,
+            CancellationToken,
+            Task<ActivationResponse>> handler,
+        ActivationRequest request,
+        CancellationToken brokerCancellationToken)
+    {
+        try
+        {
+            var response = await handler(
+                request,
+                brokerCancellationToken).ConfigureAwait(false);
             if (response is null
                 || response.ActivationId != request.ActivationId)
             {
@@ -352,7 +442,6 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
                 : response;
         }
         catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -361,6 +450,41 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
             return ActivationResponse.Rejected(
                 request.ActivationId,
                 "The activation handler failed.");
+        }
+        finally
+        {
+            lock (_dispatchGate)
+            {
+                entry.CompletedAtUtc = DateTimeOffset.UtcNow;
+            }
+        }
+    }
+
+    private void PruneExpiredDispatchesUnsafe(DateTimeOffset utcNow)
+    {
+        var expirationThreshold = utcNow - CompletedDispatchRetention;
+        foreach (var (activationId, entry) in _dispatches
+            .Where(item => item.Value.CompletedAtUtc <= expirationThreshold)
+            .ToArray())
+        {
+            _dispatches.Remove(activationId);
+        }
+    }
+
+    private void PruneCompletedDispatchesUnsafe()
+    {
+        while (_dispatches.Count >= MaxRetainedDispatches)
+        {
+            var oldest = _dispatches
+                .Where(item => item.Value.CompletedAtUtc is not null)
+                .OrderBy(item => item.Value.CompletedAtUtc)
+                .FirstOrDefault();
+            if (oldest.Key == Guid.Empty)
+            {
+                break;
+            }
+
+            _dispatches.Remove(oldest.Key);
         }
     }
 
@@ -610,4 +734,18 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
     private readonly record struct FrameReadResult(
         byte[] Payload,
         string? Error);
+
+    private sealed class DispatchEntry
+    {
+        public DispatchEntry(
+            Func<DispatchEntry, Task<ActivationResponse>> responseFactory)
+        {
+            Response = new Lazy<Task<ActivationResponse>>(
+                () => responseFactory(this),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+        }
+
+        public Lazy<Task<ActivationResponse>> Response { get; }
+        public DateTimeOffset? CompletedAtUtc { get; set; }
+    }
 }

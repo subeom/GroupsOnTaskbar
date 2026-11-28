@@ -111,56 +111,62 @@ public partial class App : Application
                 "A UI DispatcherQueue is required to register the activation handler.");
         var pendingActivationCount =
             await AppRuntimeContext.SetActivationHandlerAsync(
-                request => HandleBrokerActivationAsync(
+                (request, cancellationToken) => HandleBrokerActivationAsync(
                     dispatcherQueue,
-                    request));
+                    request,
+                    cancellationToken));
         _isActivationHandlerRegistered = true;
         return pendingActivationCount;
     }
 
     private Task<ActivationResponse> HandleBrokerActivationAsync(
         DispatcherQueue dispatcherQueue,
-        ActivationRequest request)
+        ActivationRequest request,
+        CancellationToken cancellationToken)
     {
-        var completion = new TaskCompletionSource<ActivationResponse>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!dispatcherQueue.TryEnqueue(
-            async () => await ProcessBrokerActivationAsync(
+            () => _ = ProcessBrokerActivationAsync(
                 request,
-                completion)))
+                cancellationToken)))
         {
-            completion.TrySetResult(
+            return Task.FromResult(
                 ActivationResponse.Rejected(
                     request.ActivationId,
                     "The UI dispatcher is unavailable."));
         }
 
-        return completion.Task;
+        return Task.FromResult(
+            ActivationResponse.Acknowledged(request.ActivationId));
     }
 
     private async Task ProcessBrokerActivationAsync(
         ActivationRequest request,
-        TaskCompletionSource<ActivationResponse> completion)
+        CancellationToken cancellationToken)
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await ToggleLauncherAsync();
-            completion.TrySetResult(
-                ActivationResponse.Acknowledged(request.ActivationId));
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
         }
         catch (Exception exception)
         {
-            if (_logger is not null)
+            try
             {
-                await _logger.WriteAsync(
-                    "ActivationBroker",
-                    exception);
+                if (_logger is not null)
+                {
+                    await _logger.WriteAsync(
+                        "ActivationBroker",
+                        exception);
+                }
             }
-
-            completion.TrySetResult(
-                ActivationResponse.Rejected(
-                    request.ActivationId,
-                    "The activation could not be applied."));
+            catch (Exception)
+            {
+            }
         }
     }
 

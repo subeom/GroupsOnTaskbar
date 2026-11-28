@@ -28,7 +28,7 @@ public sealed class NamedPipeActivationBrokerTests
         await using var server = new NamedPipeActivationBroker(
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
-        server.RequestReceived += request =>
+        server.RequestReceived += (request, _) =>
         {
             received.TrySetResult(request);
             return Task.FromResult(
@@ -56,13 +56,89 @@ public sealed class NamedPipeActivationBrokerTests
     }
 
     [Fact]
+    public async Task Completed_duplicate_activation_is_dispatched_once()
+    {
+        var dispatchCount = 0;
+        await using var server = new NamedPipeActivationBroker(
+            WindowsTestFixtures.Sid,
+            WindowsTestFixtures.GroupId);
+        server.RequestReceived += (request, _) =>
+        {
+            Interlocked.Increment(ref dispatchCount);
+            return Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
+        };
+        await server.StartAsync(CancellationToken.None);
+
+        var request = CreateRequest(WindowsTestFixtures.GroupId);
+        var first = await NamedPipeActivationBroker.SendAsync(
+            WindowsTestFixtures.Sid,
+            request,
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+        var second = await NamedPipeActivationBroker.SendAsync(
+            WindowsTestFixtures.Sid,
+            request,
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+
+        Assert.Equal(first, second);
+        Assert.Equal(1, dispatchCount);
+    }
+
+    [Fact]
+    public async Task Connection_retry_joins_pending_dispatch_without_canceling_it()
+    {
+        var dispatchCount = 0;
+        var handlerStarted = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new NamedPipeActivationBroker(
+            WindowsTestFixtures.Sid,
+            WindowsTestFixtures.GroupId);
+        server.RequestReceived += async (request, cancellationToken) =>
+        {
+            Interlocked.Increment(ref dispatchCount);
+            handlerStarted.TrySetResult(cancellationToken);
+            await releaseHandler.Task.WaitAsync(cancellationToken);
+            return ActivationResponse.Acknowledged(request.ActivationId);
+        };
+        await server.StartAsync(CancellationToken.None);
+
+        var request = CreateRequest(WindowsTestFixtures.GroupId);
+        var stopwatch = Stopwatch.StartNew();
+        var sendTask = NamedPipeActivationBroker.SendAsync(
+            WindowsTestFixtures.Sid,
+            request,
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+        var handlerCancellationToken = await handlerStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(1));
+        await Task.Delay(TimeSpan.FromMilliseconds(700));
+        var handlerWasCanceled = handlerCancellationToken.IsCancellationRequested;
+        releaseHandler.TrySetResult();
+
+        var response = await sendTask;
+        stopwatch.Stop();
+
+        Assert.Equal(ActivationResponseKind.Acknowledged, response.Kind);
+        Assert.Equal(request.ActivationId, response.ActivationId);
+        Assert.False(handlerWasCanceled);
+        Assert.Equal(1, dispatchCount);
+        Assert.True(
+            stopwatch.Elapsed <= TimeSpan.FromMilliseconds(1200),
+            $"The send took {stopwatch.Elapsed}.");
+    }
+
+    [Fact]
     public async Task Request_for_another_group_is_rejected_without_dispatch()
     {
         var dispatched = false;
         await using var server = new NamedPipeActivationBroker(
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
-        server.RequestReceived += request =>
+        server.RequestReceived += (request, _) =>
         {
             dispatched = true;
             return Task.FromResult(
@@ -86,7 +162,7 @@ public sealed class NamedPipeActivationBrokerTests
         await using var server = new NamedPipeActivationBroker(
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
-        server.RequestReceived += request =>
+        server.RequestReceived += (request, _) =>
         {
             dispatched = true;
             return Task.FromResult(
@@ -112,7 +188,7 @@ public sealed class NamedPipeActivationBrokerTests
         await using var server = new NamedPipeActivationBroker(
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
-        server.RequestReceived += request =>
+        server.RequestReceived += (request, _) =>
             Task.FromResult(
                 ActivationResponse.Acknowledged(request.ActivationId));
         await server.StartAsync(CancellationToken.None);
@@ -133,7 +209,7 @@ public sealed class NamedPipeActivationBrokerTests
         await using var server = new NamedPipeActivationBroker(
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
-        server.RequestReceived += request =>
+        server.RequestReceived += (request, _) =>
         {
             dispatched = true;
             return Task.FromResult(
@@ -155,7 +231,7 @@ public sealed class NamedPipeActivationBrokerTests
         await using var server = new NamedPipeActivationBroker(
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
-        server.RequestReceived += request =>
+        server.RequestReceived += (request, _) =>
         {
             dispatched = true;
             return Task.FromResult(
@@ -254,7 +330,7 @@ public sealed class NamedPipeActivationBrokerTests
         await using var server = new NamedPipeActivationBroker(
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
-        server.RequestReceived += request =>
+        server.RequestReceived += (request, _) =>
         {
             Interlocked.Increment(ref dispatchCount);
             return Task.FromResult(

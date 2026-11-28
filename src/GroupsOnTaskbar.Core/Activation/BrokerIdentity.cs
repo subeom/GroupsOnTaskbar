@@ -5,6 +5,7 @@ namespace GroupsOnTaskbar.Core.Activation;
 
 public static class BrokerIdentity
 {
+    private const int MaximumSubauthorityCount = 15;
     private const ulong MaximumIdentifierAuthority = (1UL << 48) - 1;
 
     public static string ManagerPipeName(string sid)
@@ -25,7 +26,7 @@ public static class BrokerIdentity
 
         var parts = sid.Split('-');
         var valid =
-            parts.Length >= 4
+            parts.Length is >= 4 and <= 3 + MaximumSubauthorityCount
             && string.Equals(parts[0], "S", StringComparison.Ordinal)
             && IsDecimalWithinRange(parts[1], byte.MaxValue)
             && IsValidIdentifierAuthority(parts[2])

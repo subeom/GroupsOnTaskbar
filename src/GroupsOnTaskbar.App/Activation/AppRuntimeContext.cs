@@ -6,11 +6,20 @@ namespace GroupsOnTaskbar.App.Activation;
 public static class AppRuntimeContext
 {
     public const int MaxPendingActivations = 32;
+    private const int MaxRetainedActivations = 1024;
 
+    private static readonly TimeSpan CompletedActivationRetention =
+        TimeSpan.FromMinutes(5);
     private static readonly object StateGate = new();
     private static readonly SemaphoreSlim DispatchGate = new(1, 1);
     private static readonly ConcurrentQueue<ActivationRequest> PendingActivations = new();
-    private static Func<ActivationRequest, Task<ActivationResponse>>? _handler;
+    private static readonly Dictionary<Guid, ActivationDispatchEntry>
+        ActivationDispatches = new();
+    private static Func<
+        ActivationRequest,
+        CancellationToken,
+        Task<ActivationResponse>>? _handler;
+    private static int _pendingActivationCount;
     private static SingleInstanceClaim? _claim;
     private static NamedPipeActivationBroker? _broker;
 
@@ -18,13 +27,18 @@ public static class AppRuntimeContext
         CommandLineOptions.Parse([]);
 
     public static async Task<int> SetActivationHandlerAsync(
-        Func<ActivationRequest, Task<ActivationResponse>> handler)
+        Func<
+            ActivationRequest,
+            CancellationToken,
+            Task<ActivationResponse>> handler,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        await DispatchGate.WaitAsync().ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        await DispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            List<ActivationRequest> pending;
+            List<ActivationDispatchEntry> pending;
             lock (StateGate)
             {
                 if (_handler is not null)
@@ -34,18 +48,37 @@ public static class AppRuntimeContext
                 }
 
                 _handler = handler;
-                pending = new List<ActivationRequest>();
+                pending = new List<ActivationDispatchEntry>();
                 while (PendingActivations.TryDequeue(out var request))
                 {
-                    pending.Add(request);
+                    if (ActivationDispatches.TryGetValue(
+                        request.ActivationId,
+                        out var dispatch)
+                        && dispatch.IsPending)
+                    {
+                        pending.Add(dispatch);
+                    }
                 }
             }
 
-            foreach (var request in pending)
+            foreach (var dispatch in pending)
             {
-                await InvokeHandlerAsync(
-                    handler,
-                    request).ConfigureAwait(false);
+                try
+                {
+                    await InvokeHandlerAsync(
+                        handler,
+                        dispatch.Request,
+                        dispatch.CancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (StateGate)
+                    {
+                        dispatch.IsPending = false;
+                        dispatch.CompletedAtUtc = DateTimeOffset.UtcNow;
+                        _pendingActivationCount--;
+                    }
+                }
             }
 
             return pending.Count;
@@ -57,31 +90,64 @@ public static class AppRuntimeContext
     }
 
     public static Task<ActivationResponse> DispatchAsync(
-        ActivationRequest request)
+        ActivationRequest request,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        Func<ActivationRequest, Task<ActivationResponse>>? handler;
+        ActivationDispatchEntry? entry = null;
+        Task<ActivationResponse>? queueFullResponse = null;
         lock (StateGate)
         {
-            handler = _handler;
-            if (handler is null)
+            PruneExpiredActivationsUnsafe(DateTimeOffset.UtcNow);
+            if (ActivationDispatches.TryGetValue(
+                request.ActivationId,
+                out var existing))
             {
-                if (PendingActivations.Count >= MaxPendingActivations)
+                entry = existing;
+            }
+            else if (_handler is null)
+            {
+                if (_pendingActivationCount >= MaxPendingActivations)
                 {
-                    return Task.FromResult(
+                    queueFullResponse = Task.FromResult(
                         ActivationResponse.Rejected(
                             request.ActivationId,
                             "The activation queue is full."));
                 }
-
-                PendingActivations.Enqueue(request);
-                return Task.FromResult(
-                    ActivationResponse.Acknowledged(request.ActivationId));
+                else
+                {
+                    entry = ActivationDispatchEntry.Pending(
+                        request,
+                        cancellationToken);
+                    ActivationDispatches.Add(request.ActivationId, entry);
+                    PendingActivations.Enqueue(request);
+                    _pendingActivationCount++;
+                }
+            }
+            else
+            {
+                PruneCompletedActivationsUnsafe();
+                if (ActivationDispatches.Count >= MaxRetainedActivations)
+                {
+                    queueFullResponse = Task.FromResult(
+                        ActivationResponse.Rejected(
+                            request.ActivationId,
+                            "The activation dispatcher is busy."));
+                }
+                else
+                {
+                    entry = ActivationDispatchEntry.Dispatching(
+                        request,
+                        _handler,
+                        cancellationToken);
+                    ActivationDispatches.Add(request.ActivationId, entry);
+                }
             }
         }
 
-        return DispatchWithGateAsync(handler, request);
+        return queueFullResponse
+            ?? entry!.GetResponseTask();
     }
 
     public static void AttachOwnedRuntime(
@@ -126,15 +192,21 @@ public static class AppRuntimeContext
     }
 
     private static async Task<ActivationResponse> DispatchWithGateAsync(
-        Func<ActivationRequest, Task<ActivationResponse>> handler,
-        ActivationRequest request)
+        Func<
+            ActivationRequest,
+            CancellationToken,
+            Task<ActivationResponse>> handler,
+        ActivationRequest request,
+        CancellationToken cancellationToken)
     {
-        await DispatchGate.WaitAsync().ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        await DispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return await InvokeHandlerAsync(
                 handler,
-                request).ConfigureAwait(false);
+                request,
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -143,15 +215,25 @@ public static class AppRuntimeContext
     }
 
     private static async Task<ActivationResponse> InvokeHandlerAsync(
-        Func<ActivationRequest, Task<ActivationResponse>> handler,
-        ActivationRequest request)
+        Func<
+            ActivationRequest,
+            CancellationToken,
+            Task<ActivationResponse>> handler,
+        ActivationRequest request,
+        CancellationToken cancellationToken)
     {
         try
         {
-            return await handler(request).ConfigureAwait(false)
+            return await handler(
+                request,
+                cancellationToken).ConfigureAwait(false)
                 ?? ActivationResponse.Rejected(
                     request.ActivationId,
                     "The activation handler returned no response.");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -159,5 +241,125 @@ public static class AppRuntimeContext
                 request.ActivationId,
                 "The activation handler failed.");
         }
+    }
+
+    private static async Task<ActivationResponse> CompleteDispatchAsync(
+        ActivationDispatchEntry entry,
+        Func<
+            ActivationRequest,
+            CancellationToken,
+            Task<ActivationResponse>> handler,
+        ActivationRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await DispatchWithGateAsync(
+                handler,
+                request,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (StateGate)
+            {
+                entry.CompletedAtUtc = DateTimeOffset.UtcNow;
+            }
+        }
+    }
+
+    private static void PruneExpiredActivationsUnsafe(
+        DateTimeOffset utcNow)
+    {
+        var expirationThreshold = utcNow - CompletedActivationRetention;
+        foreach (var (activationId, entry) in ActivationDispatches
+            .Where(item =>
+                !item.Value.IsPending
+                && item.Value.CompletedAtUtc <= expirationThreshold)
+            .ToArray())
+        {
+            ActivationDispatches.Remove(activationId);
+        }
+    }
+
+    private static void PruneCompletedActivationsUnsafe()
+    {
+        while (ActivationDispatches.Count >= MaxRetainedActivations)
+        {
+            var oldest = ActivationDispatches
+                .Where(item =>
+                    !item.Value.IsPending
+                    && item.Value.CompletedAtUtc is not null)
+                .OrderBy(item => item.Value.CompletedAtUtc)
+                .FirstOrDefault();
+            if (oldest.Key == Guid.Empty)
+            {
+                break;
+            }
+
+            ActivationDispatches.Remove(oldest.Key);
+        }
+    }
+
+    private sealed class ActivationDispatchEntry
+    {
+        private readonly Lazy<Task<ActivationResponse>> _responseTask;
+
+        private ActivationDispatchEntry(
+            ActivationRequest request,
+            CancellationToken cancellationToken,
+            bool isPending,
+            Lazy<Task<ActivationResponse>> responseTask)
+        {
+            Request = request;
+            CancellationToken = cancellationToken;
+            IsPending = isPending;
+            _responseTask = responseTask;
+        }
+
+        public ActivationRequest Request { get; }
+        public CancellationToken CancellationToken { get; }
+        public bool IsPending { get; set; }
+        public DateTimeOffset? CompletedAtUtc { get; set; }
+
+        public static ActivationDispatchEntry Pending(
+            ActivationRequest request,
+            CancellationToken cancellationToken)
+        {
+            var response = Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
+            return new ActivationDispatchEntry(
+                request,
+                cancellationToken,
+                isPending: true,
+                new Lazy<Task<ActivationResponse>>(() => response));
+        }
+
+        public static ActivationDispatchEntry Dispatching(
+            ActivationRequest request,
+            Func<
+                ActivationRequest,
+                CancellationToken,
+                Task<ActivationResponse>> handler,
+            CancellationToken cancellationToken)
+        {
+            ActivationDispatchEntry? entry = null;
+            var responseTask = new Lazy<Task<ActivationResponse>>(
+                () => CompleteDispatchAsync(
+                    entry!,
+                    handler,
+                    request,
+                    cancellationToken),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+            entry = new ActivationDispatchEntry(
+                request,
+                cancellationToken,
+                isPending: false,
+                responseTask);
+            return entry;
+        }
+
+        public Task<ActivationResponse> GetResponseTask()
+            => _responseTask.Value;
     }
 }

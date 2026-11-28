@@ -82,6 +82,7 @@ public sealed class BrokerIdentityTests
     [InlineData("S-1-0x-21-1234")]
     [InlineData("S-1-0xGG-21-1234")]
     [InlineData("S-1-5-4294967296")]
+    [InlineData("S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16")]
     [InlineData("S-1-5--1234")]
     [InlineData("S-1-5-21-1234-")]
     [InlineData("S-1-5-21-1234-extra")]
@@ -105,6 +106,7 @@ public sealed class BrokerIdentityTests
     [InlineData("S-255-281474976710655-4294967295")]
     [InlineData("S-1-0xFFFFFFFFFFFF-4294967295")]
     [InlineData("S-1-0x00aF-0")]
+    [InlineData("S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15")]
     public void Valid_SID_grammar_is_accepted(string sid)
     {
         Assert.Equal(sid, BrokerIdentity.ValidateSid(sid));
