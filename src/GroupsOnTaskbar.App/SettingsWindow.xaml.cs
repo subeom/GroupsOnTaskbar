@@ -122,6 +122,12 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
+        if (ViewModel.IsSaving)
+        {
+            SyncSelectionFromViewModel();
+            return;
+        }
+
         ViewModel.SelectedGroup = GroupsListView.SelectedItem as SettingsGroupItemViewModel;
     }
 
@@ -129,6 +135,12 @@ public sealed partial class SettingsWindow : Window
     {
         if (_isSyncingSelection)
         {
+            return;
+        }
+
+        if (ViewModel.IsSaving)
+        {
+            SyncSelectionFromViewModel();
             return;
         }
 
@@ -223,6 +235,7 @@ public sealed partial class SettingsWindow : Window
         finally
         {
             _isSaving = false;
+            SyncSelectionFromViewModel();
         }
     }
 

@@ -146,13 +146,22 @@ public sealed class SettingsViewModel : ObservableObject
                 return;
             }
 
+            OnPropertyChanged(nameof(IsInteractionLocked));
+            OnPropertyChanged(nameof(CanEditSettings));
+            OnPropertyChanged(nameof(CanSelectItems));
             OnPropertyChanged(nameof(CanSave));
             RaiseGroupCommandStateChanged();
             RaiseShortcutCommandStateChanged();
         }
     }
 
-    public bool CanSave => !IsSaving;
+    public bool IsInteractionLocked => IsSaving;
+
+    public bool CanEditSettings => !IsInteractionLocked;
+
+    public bool CanSelectItems => CanEditSettings;
+
+    public bool CanSave => CanEditSettings;
 
     public bool HasErrorMessage => !string.IsNullOrWhiteSpace(ErrorMessage);
 

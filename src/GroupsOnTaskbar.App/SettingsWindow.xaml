@@ -70,6 +70,7 @@
                         Grid.Row="1"
                         AutomationProperties.AutomationId="GroupsListView"
                         AutomationProperties.Name="Launcher groups"
+                        IsEnabled="{x:Bind ViewModel.CanSelectItems, Mode=OneWay}"
                         SelectionChanged="OnGroupsListViewSelectionChanged"
                         SelectionMode="Single">
                         <ListView.ItemTemplate>
@@ -174,6 +175,7 @@
                             x:Name="ShortcutsListView"
                             AutomationProperties.AutomationId="ShortcutsListView"
                             AutomationProperties.Name="Group shortcuts"
+                            IsEnabled="{x:Bind ViewModel.CanSelectItems, Mode=OneWay}"
                             SelectionChanged="OnShortcutsListViewSelectionChanged"
                             SelectionMode="Single">
                             <ListView.ItemTemplate>

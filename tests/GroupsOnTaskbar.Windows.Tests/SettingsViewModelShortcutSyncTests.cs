@@ -131,6 +131,9 @@ public sealed class SettingsViewModelShortcutSyncTests
         var viewModel = new SettingsViewModel(session, service, previous);
         viewModel.GroupNameInput = "Captured";
         viewModel.AddGroup();
+        viewModel.AddShortcut("Pinned app", @"C:\Apps\Pinned.exe");
+        var selectedGroup = viewModel.SelectedGroup;
+        var selectedShortcut = viewModel.SelectedShortcut;
         var captured = session.Snapshot;
 
         var save = viewModel.SaveAsync();
@@ -139,6 +142,9 @@ public sealed class SettingsViewModelShortcutSyncTests
         try
         {
             Assert.True(viewModel.IsSaving);
+            Assert.True(viewModel.IsInteractionLocked);
+            Assert.False(viewModel.CanEditSettings);
+            Assert.False(viewModel.CanSelectItems);
             Assert.False(viewModel.CanSave);
             Assert.False(viewModel.CanAddGroup);
             Assert.False(viewModel.CanDeleteGroup);
@@ -157,6 +163,10 @@ public sealed class SettingsViewModelShortcutSyncTests
             Assert.DoesNotContain(
                 session.Snapshot.Groups,
                 group => group.Name == "Later");
+            viewModel.SelectedGroup = null;
+            viewModel.SelectedShortcut = null;
+            Assert.Same(selectedGroup, viewModel.SelectedGroup);
+            Assert.Same(selectedShortcut, viewModel.SelectedShortcut);
         }
         finally
         {
@@ -170,8 +180,57 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.Equal(captured, Assert.Single(service.StageCalls).Current);
         Assert.Equal(captured, Assert.Single(service.SyncCalls).Current);
         Assert.False(viewModel.IsSaving);
+        Assert.False(viewModel.IsInteractionLocked);
+        Assert.True(viewModel.CanEditSettings);
+        Assert.True(viewModel.CanSelectItems);
         Assert.True(viewModel.CanSave);
         Assert.False(viewModel.HasEntryShortcutSyncErrors);
+    }
+
+    [Fact]
+    public async Task SaveAsync_FailureReleasesInteractionLockAndNotifiesProperties()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous)
+        {
+            SaveFailuresRemaining = 1
+        };
+        var session = new SettingsSession(previous, store, _ => true);
+        var viewModel = new SettingsViewModel(session);
+        viewModel.GroupNameInput = "Work";
+        viewModel.AddGroup();
+        var changes = new List<InteractionStateChange>();
+        viewModel.PropertyChanged += (_, e) =>
+            changes.Add(new InteractionStateChange(
+                e.PropertyName,
+                viewModel.IsSaving));
+
+        await Assert.ThrowsAsync<IOException>(
+            () => viewModel.SaveAsync());
+
+        Assert.False(viewModel.IsSaving);
+        Assert.False(viewModel.IsInteractionLocked);
+        Assert.True(viewModel.CanEditSettings);
+        Assert.True(viewModel.CanSelectItems);
+        Assert.All(
+            [
+                nameof(SettingsViewModel.IsSaving),
+                nameof(SettingsViewModel.IsInteractionLocked),
+                nameof(SettingsViewModel.CanEditSettings),
+                nameof(SettingsViewModel.CanSelectItems),
+                nameof(SettingsViewModel.CanSave)
+            ],
+            propertyName =>
+            {
+                Assert.Contains(
+                    changes,
+                    change => change.PropertyName == propertyName
+                        && change.IsSaving);
+                Assert.Contains(
+                    changes,
+                    change => change.PropertyName == propertyName
+                        && !change.IsSaving);
+            });
     }
 
     [Fact]
@@ -665,4 +724,8 @@ public sealed class SettingsViewModelShortcutSyncTests
     private sealed record ShortcutConfigurationCall(
         LauncherConfiguration Previous,
         LauncherConfiguration Current);
+
+    private sealed record InteractionStateChange(
+        string? PropertyName,
+        bool IsSaving);
 }
