@@ -545,9 +545,7 @@ public static class IconImageWriter
         var scanlines = new byte[checked((int)expectedLength + 1)];
         try
         {
-            using var compressedInput = new MemoryStream(
-                compressed,
-                writable: false);
+            using var compressedInput = new SingleByteInputStream(compressed);
             using var zlib = new ZLibStream(
                 compressedInput,
                 CompressionMode.Decompress,
@@ -567,12 +565,25 @@ public static class IconImageWriter
                 actualLength += read;
             }
 
-            if (actualLength != expectedLength)
+            if (actualLength != expectedLength
+                || compressedInput.BytesRead != compressed.Length)
             {
                 return false;
             }
         }
         catch (InvalidDataException)
+        {
+            return false;
+        }
+        catch (EndOfStreamException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (OverflowException)
         {
             return false;
         }
@@ -593,6 +604,76 @@ public static class IconImageWriter
         }
 
         return true;
+    }
+
+    private sealed class SingleByteInputStream(byte[] compressed) : Stream
+    {
+        public int BytesRead { get; private set; }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => compressed.Length;
+
+        public override long Position
+        {
+            get => BytesRead;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+            => throw new NotSupportedException();
+
+        public override int Read(
+            byte[] buffer,
+            int offset,
+            int count)
+        {
+            ArgumentNullException.ThrowIfNull(buffer);
+            return Read(buffer.AsSpan(offset, count));
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (buffer.IsEmpty || BytesRead >= compressed.Length)
+            {
+                return 0;
+            }
+
+            buffer[0] = compressed[BytesRead];
+            BytesRead++;
+            return 1;
+        }
+
+        public override int ReadByte()
+        {
+            if (BytesRead >= compressed.Length)
+            {
+                return -1;
+            }
+
+            return compressed[BytesRead++];
+        }
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(Read(buffer.Span));
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+            => throw new NotSupportedException();
+
+        public override void SetLength(long value)
+            => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+            => throw new NotSupportedException();
     }
 
     private static bool IsValidPngChunkType(ReadOnlySpan<byte> type)

@@ -12,11 +12,28 @@ public sealed class IconImageWriterTests
     }
 
     [Fact]
+    public async Task IsValidIco_rejects_extra_valid_adler_trailer()
+    {
+        Assert.False(IsValid(
+            AppendExtraAdlerTrailer(await CreateValidIcoAsync())));
+    }
+
+    [Fact]
     public async Task IsValidIco_rejects_byte_appended_after_zlib_adler()
     {
         var ico = MutatePngIdat(
             await CreateValidIcoAsync(),
             idat => [.. idat, 0]);
+
+        Assert.False(IsValid(ico));
+    }
+
+    [Fact]
+    public async Task IsValidIco_rejects_truncated_zlib_stream()
+    {
+        var ico = MutatePngIdat(
+            await CreateValidIcoAsync(),
+            idat => idat[..^1]);
 
         Assert.False(IsValid(ico));
     }
@@ -122,6 +139,20 @@ public sealed class IconImageWriterTests
         var idat = ExtractIdat(png);
         return ReplacePng(ico, ReplaceIdat(png, mutation(idat)));
     }
+
+    private static byte[] AppendExtraAdlerTrailer(byte[] ico)
+        => MutatePngIdat(
+            ico,
+            idat =>
+            {
+                const int adlerLength = 4;
+                var result = new byte[
+                    checked(idat.Length + adlerLength)];
+                idat.CopyTo(result, 0);
+                idat.AsSpan(idat.Length - adlerLength)
+                    .CopyTo(result.AsSpan(idat.Length));
+                return result;
+            });
 
     private static byte[] ExtractPng(byte[] ico)
     {
