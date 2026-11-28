@@ -2,6 +2,7 @@ using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.App.ViewModels;
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Models;
+using GroupsOnTaskbar.Core.Validation;
 
 namespace GroupsOnTaskbar.Windows.Tests;
 
@@ -71,6 +72,42 @@ public sealed class SettingsViewModelShortcutSyncTests
             viewModel.ErrorMessage,
             StringComparison.Ordinal);
         Assert.Single(viewModel.LastEntryShortcutSyncResults);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ConfigSaveUsesPersistedSnapshotForSyncAndNextBaseline()
+    {
+        var previous = LauncherConfiguration.Empty;
+        var store = new RecordingGroupStore(previous)
+        {
+            NormalizeOnSave = true
+        };
+        var session = new SettingsSession(previous, store, _ => true);
+        var service = new RecordingShortcutService();
+        var viewModel = new SettingsViewModel(session, service, previous);
+        viewModel.GroupNameInput = "Utilities";
+        viewModel.AddGroup();
+        var firstSnapshot = session.Snapshot;
+
+        var firstSaved = await viewModel.SaveAsync();
+
+        Assert.Empty(firstSnapshot.FeatureContractVersions);
+        Assert.Equal(store.PersistedConfiguration, firstSaved);
+        Assert.Equal(
+            ConfigurationValidator.Normalize(firstSnapshot),
+            firstSaved);
+        Assert.Equal(firstSaved, service.SyncCalls[0].Current);
+        Assert.Null(session.ErrorMessage);
+
+        viewModel.GroupNameInput = "Work";
+        viewModel.AddGroup();
+        var secondSaved = await viewModel.SaveAsync();
+
+        Assert.Equal(store.PersistedConfiguration, secondSaved);
+        Assert.Equal(firstSaved, service.StageCalls[1].Previous);
+        Assert.Equal(firstSaved, service.SyncCalls[1].Previous);
+        Assert.Equal(2, store.SaveCallCount);
+        Assert.Null(session.ErrorMessage);
     }
 
     [Fact]
@@ -361,6 +398,8 @@ public sealed class SettingsViewModelShortcutSyncTests
 
         public int SaveFailuresRemaining { get; init; }
 
+        public bool NormalizeOnSave { get; init; }
+
         public LauncherConfiguration PersistedConfiguration { get; private set; }
 
         public Task<string> BackUpAndResetAsync(
@@ -369,7 +408,7 @@ public sealed class SettingsViewModelShortcutSyncTests
 
         public Task<LauncherConfiguration> LoadAsync(
             CancellationToken cancellationToken = default)
-            => Task.FromResult(LauncherConfiguration.Empty);
+            => Task.FromResult(PersistedConfiguration);
 
         public Task<ConfigurationLoadState> LoadStateAsync(
             CancellationToken cancellationToken = default)
@@ -393,8 +432,10 @@ public sealed class SettingsViewModelShortcutSyncTests
                 throw new IOException("simulated configuration save failure");
             }
 
-            PersistedConfiguration = configuration;
-            SavedConfigurations.Add(configuration);
+            PersistedConfiguration = NormalizeOnSave
+                ? ConfigurationValidator.Normalize(configuration)
+                : configuration;
+            SavedConfigurations.Add(PersistedConfiguration);
             return Task.CompletedTask;
         }
     }

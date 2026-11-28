@@ -51,6 +51,53 @@ public sealed class StartupConfigurationLoaderTests
     }
 
     [Fact]
+    public async Task IGroupStoreDefaultSaveAndGetAsync_UsesLegacySaveThenLoad()
+    {
+        var storeImplementation = new LegacyGroupStore();
+        IGroupStore store = storeImplementation;
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [new AppGroup(Guid.NewGuid(), "Saved legacy", 0, [])]);
+
+        var saved = await store.SaveAndGetAsync(configuration);
+
+        Assert.Same(configuration, storeImplementation.SavedConfiguration);
+        Assert.Same(configuration, saved);
+        Assert.Equal(1, storeImplementation.SaveCallCount);
+        Assert.Equal(1, storeImplementation.LoadCallCount);
+    }
+
+    [Fact]
+    public async Task IGroupStoreDefaultSaveAndGetAsync_RejectsNullBeforeSaving()
+    {
+        var implementation = new LegacyGroupStore();
+        IGroupStore store = implementation;
+
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => store.SaveAndGetAsync(null!));
+
+        Assert.Equal(0, implementation.SaveCallCount);
+        Assert.Equal(0, implementation.LoadCallCount);
+    }
+
+    [Fact]
+    public async Task IGroupStoreDefaultSaveAndGetAsync_RejectsCancellationBeforeSaving()
+    {
+        var implementation = new LegacyGroupStore();
+        IGroupStore store = implementation;
+        using var cancellationSource = new CancellationTokenSource();
+        cancellationSource.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => store.SaveAndGetAsync(
+                LauncherConfiguration.Empty,
+                cancellationSource.Token));
+
+        Assert.Equal(0, implementation.SaveCallCount);
+        Assert.Equal(0, implementation.LoadCallCount);
+    }
+
+    [Fact]
     public async Task LoadAsync_WhenStoreLoadsV2_ReturnsConfiguration()
     {
         var expectedConfiguration = new LauncherConfiguration(
@@ -447,20 +494,32 @@ public sealed class StartupConfigurationLoaderTests
     private sealed class LegacyGroupStore(
         LauncherConfiguration? configuration = null) : IGroupStore
     {
+        private LauncherConfiguration _configuration =
+            configuration ?? LauncherConfiguration.Empty;
+
         public int BackUpAndResetCallCount { get; private set; }
 
         public int LoadCallCount { get; private set; }
 
+        public int SaveCallCount { get; private set; }
+
+        public LauncherConfiguration? SavedConfiguration { get; private set; }
+
         public Task<LauncherConfiguration> LoadAsync(CancellationToken cancellationToken = default)
         {
             LoadCallCount++;
-            return Task.FromResult(configuration ?? LauncherConfiguration.Empty);
+            return Task.FromResult(_configuration);
         }
 
         public Task SaveAsync(
             LauncherConfiguration configuration,
             CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
+        {
+            SaveCallCount++;
+            SavedConfiguration = configuration;
+            _configuration = configuration;
+            return Task.CompletedTask;
+        }
 
         public Task<string> BackUpAndResetAsync(
             CancellationToken cancellationToken = default)

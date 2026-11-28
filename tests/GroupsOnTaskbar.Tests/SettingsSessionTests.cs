@@ -1,5 +1,6 @@
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Models;
+using GroupsOnTaskbar.Core.Validation;
 
 namespace GroupsOnTaskbar.Tests;
 
@@ -27,6 +28,40 @@ public sealed class SettingsSessionTests
         Assert.Equal(saved.Groups.SelectMany(group => group.Shortcuts).Select(shortcut => shortcut.Id), persisted.Groups.SelectMany(group => group.Shortcuts).Select(shortcut => shortcut.Id));
         Assert.Equal(saved.Groups.SelectMany(group => group.Shortcuts).Select(shortcut => shortcut.DisplayName), persisted.Groups.SelectMany(group => group.Shortcuts).Select(shortcut => shortcut.DisplayName));
         Assert.Contains(saved.Groups.Single().Shortcuts, shortcut => shortcut.Id == shortcutId.Value);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ReturnsPersistedNormalizationForSubsequentOptimisticSave()
+    {
+        var original = LauncherConfiguration.Empty;
+        var store = new FakeGroupStore
+        {
+            LoadedConfiguration = original,
+            NormalizeOnSave = true
+        };
+        var session = CreateSession(original, store);
+        Assert.NotNull(session.AddGroup("Utilities"));
+        var firstSnapshot = session.Snapshot;
+
+        var firstSaved = await session.SaveAsync(original);
+
+        var firstPersisted = Assert.Single(store.SavedConfigurations);
+        Assert.Empty(firstSnapshot.FeatureContractVersions);
+        Assert.Equal(firstPersisted, firstSaved);
+        Assert.Equal(
+            ConfigurationValidator.Normalize(firstSnapshot),
+            firstSaved);
+        Assert.Equal(
+            ParityFeatureRegistry.Current.Count,
+            firstSaved.FeatureContractVersions.Length);
+        Assert.Null(session.ErrorMessage);
+
+        Assert.NotNull(session.AddGroup("Work"));
+        var secondSaved = await session.SaveAsync(firstSaved);
+
+        Assert.Equal(store.PersistedConfiguration, secondSaved);
+        Assert.Equal(2, store.SaveCallCount);
+        Assert.Null(session.ErrorMessage);
     }
 
     [Fact]
@@ -290,11 +325,15 @@ public sealed class SettingsSessionTests
 
     private sealed class FakeGroupStore : IGroupStore
     {
+        private LauncherConfiguration? _persistedConfiguration;
+
         public List<LauncherConfiguration> SavedConfigurations { get; } = [];
 
         public int SaveCallCount { get; private set; }
 
         public Exception? SaveException { get; init; }
+
+        public bool NormalizeOnSave { get; init; }
 
         public ConfigurationLoadKind LoadKind { get; init; } =
             ConfigurationLoadKind.Loaded;
@@ -302,31 +341,40 @@ public sealed class SettingsSessionTests
         public LauncherConfiguration? LoadedConfiguration { get; init; } =
             LauncherConfiguration.Empty;
 
+        public LauncherConfiguration? PersistedConfiguration
+            => _persistedConfiguration;
+
         public Task<string> BackUpAndResetAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(string.Empty);
 
         public Task<LauncherConfiguration> LoadAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(LauncherConfiguration.Empty);
+            => Task.FromResult(
+                _persistedConfiguration
+                ?? LoadedConfiguration
+                ?? LauncherConfiguration.Empty);
 
         public Task<ConfigurationLoadState> LoadStateAsync(
             CancellationToken cancellationToken = default)
             => Task.FromResult(
                 new ConfigurationLoadState(
                     LoadKind,
-                    LoadedConfiguration,
+                    _persistedConfiguration ?? LoadedConfiguration,
                     "settings-v1.json",
                     []));
 
         public Task SaveAsync(LauncherConfiguration configuration, CancellationToken cancellationToken = default)
         {
             SaveCallCount++;
-            SavedConfigurations.Add(configuration);
-
             if (SaveException is not null)
             {
                 throw SaveException;
             }
 
+            var persisted = NormalizeOnSave
+                ? ConfigurationValidator.Normalize(configuration)
+                : configuration;
+            _persistedConfiguration = persisted;
+            SavedConfigurations.Add(persisted);
             return Task.CompletedTask;
         }
     }

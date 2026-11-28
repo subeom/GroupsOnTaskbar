@@ -124,10 +124,9 @@ public sealed class SettingsSession
                     "The saved settings changed before this edit could be saved. Reopen Settings and try again.");
             }
 
-            await _groupStore
-                .SaveAsync(snapshot, cancellationToken)
+            return await _groupStore
+                .SaveAndGetAsync(snapshot, cancellationToken)
                 .ConfigureAwait(false);
-            return snapshot;
         }
         catch (Exception exception)
         {

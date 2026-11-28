@@ -253,15 +253,26 @@ public sealed class JsonGroupStore : IGroupStore
         LauncherConfiguration configuration,
         CancellationToken cancellationToken = default)
     {
+        await SaveAndGetAsync(configuration, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<LauncherConfiguration> SaveAndGetAsync(
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(configuration);
+        cancellationToken.ThrowIfCancellationRequested();
 
         Directory.CreateDirectory(_rootPath);
         await using var writerLease = await AcquireWriterLeaseAsync(cancellationToken)
             .ConfigureAwait(false);
-        await SaveCoreAsync(configuration, cancellationToken).ConfigureAwait(false);
+        return await SaveCoreAsync(
+            configuration,
+            cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task SaveCoreAsync(
+    private async Task<LauncherConfiguration> SaveCoreAsync(
         LauncherConfiguration configuration,
         CancellationToken cancellationToken,
         ResetCommitContext? resetCommit = null)
@@ -292,6 +303,8 @@ public sealed class JsonGroupStore : IGroupStore
             overwrite: resetCommit is null,
             cancellationToken,
             resetCommit).ConfigureAwait(false);
+
+        return normalized;
     }
 
     public Task<string> BackUpAndResetAsync(

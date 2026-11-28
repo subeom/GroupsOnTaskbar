@@ -15,6 +15,18 @@ public interface IGroupStore : IGroupReader
         LauncherConfiguration configuration,
         CancellationToken cancellationToken = default);
 
+    async Task<LauncherConfiguration> SaveAndGetAsync(
+        LauncherConfiguration configuration,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await SaveAsync(configuration, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return await LoadAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     Task<string> BackUpAndResetAsync(
         CancellationToken cancellationToken = default);
 

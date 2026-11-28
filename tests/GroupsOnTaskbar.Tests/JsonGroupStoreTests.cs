@@ -67,6 +67,61 @@ public sealed class JsonGroupStoreTests
     }
 
     [Fact]
+    public async Task SaveAndGetAsync_ReturnsExactNormalizedConfigurationWritten()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var store = new JsonGroupStore(temporaryDirectory.Path);
+        var configuration = CreateConfiguration() with
+        {
+            Groups =
+            [
+                Assert.Single(CreateConfiguration().Groups) with
+                {
+                    Name = " Utilities ",
+                    Shortcuts =
+                    [
+                        Assert.Single(
+                            Assert.Single(CreateConfiguration().Groups).Shortcuts) with
+                        {
+                            DisplayName = " Tool "
+                        }
+                    ]
+                }
+            ],
+            FeatureContractVersions = []
+        };
+
+        var persisted = await store.SaveAndGetAsync(configuration);
+        var loaded = await store.LoadAsync();
+        var expectedVersions = ParityFeatureRegistry.Current.Values
+            .OrderBy(version => version.FeatureId, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Empty(configuration.FeatureContractVersions);
+        Assert.Equal(expectedVersions, persisted.FeatureContractVersions);
+        Assert.Equal("Utilities", Assert.Single(persisted.Groups).Name);
+        Assert.Equal(
+            "Tool",
+            Assert.Single(Assert.Single(persisted.Groups).Shortcuts).DisplayName);
+        Assert.Equivalent(persisted, loaded);
+    }
+
+    [Fact]
+    public void SaveAsync_ContractRemainsTask()
+    {
+        var storeMethod = typeof(IGroupStore).GetMethod(
+            nameof(IGroupStore.SaveAsync));
+        var implementationMethod = typeof(JsonGroupStore).GetMethod(
+            nameof(JsonGroupStore.SaveAsync));
+
+        Assert.NotNull(storeMethod);
+        Assert.NotNull(implementationMethod);
+        Assert.True(storeMethod.IsAbstract);
+        Assert.Equal(typeof(Task), storeMethod.ReturnType);
+        Assert.Equal(typeof(Task), implementationMethod.ReturnType);
+    }
+
+    [Fact]
     public async Task LoadStateAsync_WithValidV2_ReturnsLoaded()
     {
         using var temporaryDirectory = new TemporaryDirectory();
