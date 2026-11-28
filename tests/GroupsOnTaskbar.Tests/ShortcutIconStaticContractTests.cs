@@ -302,14 +302,26 @@ public sealed class ShortcutIconStaticContractTests
         Assert.Matches(
             @"new\s+BlockingCollection<IStaWorkItem>\s*\(\s*new ConcurrentQueue<IStaWorkItem>\(\),\s*BoundedCapacity\)",
             workerSource.Replace("\r\n", "\n"));
+        Assert.Matches(
+            @"private readonly SemaphoreSlim\s+_capacity\s*=\s*new\(\s*BoundedCapacity,\s*BoundedCapacity\)",
+            workerSource);
         Assert.Contains(
-            "_queue.TryAdd(workItem, 0)",
+            "_capacity.WaitAsync(cancellationToken)",
             workerSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "\"The Windows icon extraction queue is full.\"",
+            "_queue.Add(workItem)",
             workerSource,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "_capacity.Release();",
+            workerSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("TryAdd", workerSource, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "queue is full",
+            workerSource,
+            StringComparison.OrdinalIgnoreCase);
         Assert.Contains(
             "WindowsStaWorker.Instance.RunAsync",
             workerSource,
@@ -320,7 +332,7 @@ public sealed class ShortcutIconStaticContractTests
                 "new Thread(",
                 StringSplitOptions.None).Length - 1);
         var runAsync = workerSource.IndexOf(
-            "public static Task<T> RunAsync<T>",
+            "public static async Task<T> RunAsync<T>",
             StringComparison.Ordinal);
         var workItem = workerSource.IndexOf(
             "private interface IStaWorkItem",

@@ -1,10 +1,9 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 #if WINDOWS
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
-#else
-using System.IO.Compression;
 #endif
 
 namespace GroupsOnTaskbar.App.Services;
@@ -308,7 +307,11 @@ public static class IconImageWriter
                 stream.Position = image.Offset;
                 if (image.Size == 256)
                 {
-                    if (!HasPngSignature(stream, image.Length))
+                    if (!IsValidPngFrame(
+                        stream,
+                        image.Length,
+                        image.Size,
+                        image.Size))
                     {
                         return false;
                     }
@@ -354,23 +357,230 @@ public static class IconImageWriter
         }
     }
 
-    private static bool HasPngSignature(Stream stream, uint imageLength)
+    private static bool IsValidPngFrame(
+        Stream stream,
+        uint imageLength,
+        int expectedWidth,
+        int expectedHeight)
     {
-        if (imageLength < 8)
+        if (expectedWidth <= 0
+            || expectedHeight <= 0
+            || imageLength > int.MaxValue
+            || stream.Position > stream.Length
+            || imageLength > stream.Length - stream.Position)
         {
             return false;
         }
 
-        Span<byte> signature = stackalloc byte[8];
-        return stream.Read(signature) == signature.Length
-            && signature[0] == 137
-            && signature[1] == 80
-            && signature[2] == 78
-            && signature[3] == 71
-            && signature[4] == 13
-            && signature[5] == 10
-            && signature[6] == 26
-            && signature[7] == 10;
+        var frame = new byte[checked((int)imageLength)];
+        var frameOffset = 0;
+        while (frameOffset < frame.Length)
+        {
+            var read = stream.Read(
+                frame,
+                frameOffset,
+                frame.Length - frameOffset);
+            if (read == 0)
+            {
+                return false;
+            }
+
+            frameOffset += read;
+        }
+
+        ReadOnlySpan<byte> signature =
+            [137, 80, 78, 71, 13, 10, 26, 10];
+        if (frame.Length < signature.Length
+            || !frame.AsSpan(0, signature.Length).SequenceEqual(signature))
+        {
+            return false;
+        }
+
+        using var idat = new MemoryStream();
+        var position = signature.Length;
+        var sawChunk = false;
+        var sawIhdr = false;
+        var sawPlte = false;
+        var sawIdat = false;
+        var idatSequenceEnded = false;
+        var sawIend = false;
+        while (position < frame.Length)
+        {
+            if (position > frame.Length - 12)
+            {
+                return false;
+            }
+
+            var chunkLength = BinaryPrimitives.ReadUInt32BigEndian(
+                frame.AsSpan(position));
+            position += 4;
+            if (chunkLength > int.MaxValue
+                || chunkLength > frame.Length - position - 8)
+            {
+                return false;
+            }
+
+            var dataLength = checked((int)chunkLength);
+            var type = frame.AsSpan(position, 4);
+            position += 4;
+            var data = frame.AsSpan(position, dataLength);
+            var storedCrc = BinaryPrimitives.ReadUInt32BigEndian(
+                frame.AsSpan(position + dataLength));
+            if (!IsValidPngChunkType(type)
+                || storedCrc != Crc32(type, data))
+            {
+                return false;
+            }
+
+            var isIhdr = type.SequenceEqual("IHDR"u8);
+            var isPlte = type.SequenceEqual("PLTE"u8);
+            var isIdat = type.SequenceEqual("IDAT"u8);
+            var isIend = type.SequenceEqual("IEND"u8);
+            if (!sawChunk && !isIhdr)
+            {
+                return false;
+            }
+
+            sawChunk = true;
+            if (isIhdr)
+            {
+                if (sawIhdr
+                    || dataLength != 13
+                    || BinaryPrimitives.ReadUInt32BigEndian(data)
+                        != expectedWidth
+                    || BinaryPrimitives.ReadUInt32BigEndian(data[4..])
+                        != expectedHeight
+                    || data[8] != 8
+                    || data[9] != 6
+                    || data[10] != 0
+                    || data[11] != 0
+                    || data[12] != 0)
+                {
+                    return false;
+                }
+
+                sawIhdr = true;
+            }
+            else if (isPlte)
+            {
+                if (sawPlte
+                    || sawIdat
+                    || dataLength < 3
+                    || dataLength > 768
+                    || dataLength % 3 != 0)
+                {
+                    return false;
+                }
+
+                sawPlte = true;
+            }
+            else if (isIdat)
+            {
+                if (idatSequenceEnded)
+                {
+                    return false;
+                }
+
+                idat.Write(data);
+                sawIdat = true;
+            }
+            else if (isIend)
+            {
+                if (dataLength != 0
+                    || !sawIdat
+                    || position + dataLength + 4 != frame.Length)
+                {
+                    return false;
+                }
+
+                sawIend = true;
+            }
+            else if ((type[0] & 0x20) == 0)
+            {
+                return false;
+            }
+
+            if (!isIdat && sawIdat && !isIend)
+            {
+                idatSequenceEnded = true;
+            }
+
+            position += dataLength + 4;
+            if (sawIend && position != frame.Length)
+            {
+                return false;
+            }
+        }
+
+        if (!sawIhdr || !sawIdat || !sawIend)
+        {
+            return false;
+        }
+
+        var rowLength = checked(1L + (checked((long)expectedWidth) * 4));
+        var expectedLength = checked(rowLength * expectedHeight);
+        if (expectedLength >= int.MaxValue)
+        {
+            return false;
+        }
+
+        var scanlines = new byte[checked((int)expectedLength + 1)];
+        try
+        {
+            idat.Position = 0;
+            using var zlib = new ZLibStream(
+                idat,
+                CompressionMode.Decompress,
+                leaveOpen: true);
+            var actualLength = 0;
+            while (actualLength < scanlines.Length)
+            {
+                var read = zlib.Read(
+                    scanlines,
+                    actualLength,
+                    scanlines.Length - actualLength);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                actualLength += read;
+            }
+
+            if (actualLength != expectedLength)
+            {
+                return false;
+            }
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+
+        var stride = checked((int)rowLength);
+        for (var row = 0; row < expectedHeight; row++)
+        {
+            if (scanlines[row * stride] > 4)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsValidPngChunkType(ReadOnlySpan<byte> type)
+    {
+        foreach (var value in type)
+        {
+            if (value is not (>= (byte)'A' and <= (byte)'Z')
+                and not (>= (byte)'a' and <= (byte)'z'))
+            {
+                return false;
+            }
+        }
+
+        return (type[2] & 0x20) == 0;
     }
 
     public static byte[] ResizeRgba(
@@ -522,6 +732,7 @@ public static class IconImageWriter
         BinaryPrimitives.WriteUInt32BigEndian(checksum, crc);
         output.Write(checksum);
     }
+#endif
 
     private static uint Crc32(
         ReadOnlySpan<byte> type,
@@ -551,7 +762,6 @@ public static class IconImageWriter
 
         return crc;
     }
-#endif
 
     private static void ValidatePixels(
         ReadOnlyMemory<byte> pixels,

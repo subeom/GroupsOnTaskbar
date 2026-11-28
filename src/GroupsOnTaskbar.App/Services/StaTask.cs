@@ -12,7 +12,7 @@ internal static class StaTask
     [System.Runtime.Versioning.SupportedOSPlatformGuard("windows")]
     internal static bool IsWindows => OperatingSystem.IsWindows();
 
-    public static Task<T> RunAsync<T>(
+    public static async Task<T> RunAsync<T>(
         Func<T> action,
         CancellationToken cancellationToken = default)
     {
@@ -21,10 +21,14 @@ internal static class StaTask
 
         if (!IsWindows)
         {
-            return Task.Run(action, cancellationToken);
+            return await Task.Run(
+                action,
+                cancellationToken).ConfigureAwait(false);
         }
 
-        return WindowsStaWorker.Instance.RunAsync(action, cancellationToken);
+        return await WindowsStaWorker.Instance.RunAsync(
+            action,
+            cancellationToken).ConfigureAwait(false);
     }
 
     private interface IStaWorkItem
@@ -36,15 +40,18 @@ internal static class StaTask
     {
         private readonly Func<T> _action;
         private readonly CancellationToken _cancellationToken;
+        private readonly SemaphoreSlim _capacity;
         private readonly TaskCompletionSource<T> _completion;
         private readonly CancellationTokenRegistration _registration;
 
         public StaWorkItem(
             Func<T> action,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            SemaphoreSlim capacity)
         {
             _action = action;
             _cancellationToken = cancellationToken;
+            _capacity = capacity;
             _completion = new TaskCompletionSource<T>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             _registration = cancellationToken.Register(
@@ -79,11 +86,31 @@ internal static class StaTask
             }
             finally
             {
-                DisposeRegistration();
+                try
+                {
+                    DisposeRegistration();
+                }
+                finally
+                {
+                    _capacity.Release();
+                }
             }
         }
 
-        public void DisposeRegistration() => _registration.Dispose();
+        public void FailBeforeEnqueue(Exception exception)
+        {
+            try
+            {
+                _completion.TrySetException(exception);
+                DisposeRegistration();
+            }
+            finally
+            {
+                _capacity.Release();
+            }
+        }
+
+        private void DisposeRegistration() => _registration.Dispose();
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -103,6 +130,9 @@ internal static class StaTask
             new BlockingCollection<IStaWorkItem>(
                 new ConcurrentQueue<IStaWorkItem>(),
                 BoundedCapacity);
+        private readonly SemaphoreSlim _capacity = new(
+            BoundedCapacity,
+            BoundedCapacity);
         private readonly Thread _thread;
 
         public StaWorker()
@@ -116,20 +146,34 @@ internal static class StaTask
             _thread.Start();
         }
 
-        public Task<T> RunAsync<T>(
+        public async Task<T> RunAsync<T>(
             Func<T> action,
             CancellationToken cancellationToken)
         {
-            var workItem = new StaWorkItem<T>(action, cancellationToken);
-            if (_queue.TryAdd(workItem, 0))
+            await _capacity.WaitAsync(cancellationToken).ConfigureAwait(false);
+            StaWorkItem<T>? workItem = null;
+            try
             {
-                return workItem.Task;
+                cancellationToken.ThrowIfCancellationRequested();
+                workItem = new StaWorkItem<T>(
+                    action,
+                    cancellationToken,
+                    _capacity);
+                _queue.Add(workItem);
+            }
+            catch (Exception exception)
+            {
+                if (workItem is null)
+                {
+                    _capacity.Release();
+                    throw;
+                }
+
+                workItem.FailBeforeEnqueue(exception);
+                return await workItem.Task.ConfigureAwait(false);
             }
 
-            workItem.DisposeRegistration();
-            return Task.FromException<T>(
-                new IOException(
-                    "The Windows icon extraction queue is full."));
+            return await workItem.Task.ConfigureAwait(false);
         }
 
         private void ProcessQueue()
@@ -139,6 +183,9 @@ internal static class StaTask
                 try
                 {
                     var workItem = _queue.Take();
+                    // Synchronous STA work cannot be interrupted. Cancellation
+                    // completes the caller's task, while capacity remains
+                    // reserved until Execute releases it.
                     workItem.Execute();
                 }
                 catch (Exception)

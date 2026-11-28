@@ -51,7 +51,44 @@ public sealed class StaTaskTests
     }
 
     [Fact]
-    public async Task RunAsync_returns_queue_full_failure_without_waiting()
+    public async Task RunAsync_waits_for_saturated_capacity_and_completes_all()
+    {
+        using var workerEntered = new ManualResetEventSlim();
+        using var releaseWorker = new ManualResetEventSlim();
+        var inFlight = StaTask.RunAsync(
+            () =>
+            {
+                workerEntered.Set();
+                releaseWorker.Wait();
+                return CaptureThreadContext();
+            });
+        Task<(int ThreadId, ApartmentState Apartment)>[] queued = [];
+
+        try
+        {
+            Assert.True(workerEntered.Wait(TimeSpan.FromSeconds(10)));
+            queued = Enumerable.Range(0, 100)
+                .Select(_ => StaTask.RunAsync(CaptureThreadContext))
+                .ToArray();
+
+            Assert.All(queued, task => Assert.False(task.IsCompleted));
+        }
+        finally
+        {
+            releaseWorker.Set();
+        }
+
+        var contexts = await Task.WhenAll([inFlight, .. queued]);
+        Assert.Single(contexts.Select(context => context.ThreadId));
+        Assert.All(
+            contexts,
+            context => Assert.Equal(
+                ApartmentState.STA,
+                context.Apartment));
+    }
+
+    [Fact]
+    public async Task RunAsync_cancels_before_enqueue_while_waiting_for_capacity()
     {
         using var workerEntered = new ManualResetEventSlim();
         using var releaseWorker = new ManualResetEventSlim();
@@ -67,17 +104,23 @@ public sealed class StaTaskTests
         try
         {
             Assert.True(workerEntered.Wait(TimeSpan.FromSeconds(10)));
-            queued = Enumerable.Range(0, StaTask.BoundedCapacity)
+            queued = Enumerable.Range(0, StaTask.BoundedCapacity - 1)
                 .Select(_ => StaTask.RunAsync(() => 1))
                 .ToArray();
+            using var cancellation = new CancellationTokenSource();
+            var ran = false;
+            var waiting = StaTask.RunAsync(
+                () =>
+                {
+                    ran = true;
+                    return 2;
+                },
+                cancellation.Token);
 
-            var overflow = StaTask.RunAsync(() => 2);
-            var exception = await Assert.ThrowsAsync<IOException>(
-                async () => await overflow);
-
-            Assert.Equal(
-                "The Windows icon extraction queue is full.",
-                exception.Message);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => await waiting);
+            Assert.False(ran);
         }
         finally
         {
@@ -86,6 +129,47 @@ public sealed class StaTaskTests
 
         await inFlight;
         await Task.WhenAll(queued);
+    }
+
+    [Fact]
+    public async Task RunAsync_skips_canceled_queued_work_and_releases_capacity()
+    {
+        using var workerEntered = new ManualResetEventSlim();
+        using var releaseWorker = new ManualResetEventSlim();
+        var inFlight = StaTask.RunAsync(
+            () =>
+            {
+                workerEntered.Set();
+                releaseWorker.Wait();
+                return 0;
+            });
+        var ran = false;
+        Task<int> queued;
+
+        try
+        {
+            Assert.True(workerEntered.Wait(TimeSpan.FromSeconds(10)));
+            using var cancellation = new CancellationTokenSource();
+            queued = StaTask.RunAsync(
+                () =>
+                {
+                    ran = true;
+                    return 1;
+                },
+                cancellation.Token);
+
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => await queued);
+        }
+        finally
+        {
+            releaseWorker.Set();
+        }
+
+        await inFlight;
+        Assert.False(ran);
+        Assert.Equal(2, await StaTask.RunAsync(() => 2));
     }
 
     [Fact]

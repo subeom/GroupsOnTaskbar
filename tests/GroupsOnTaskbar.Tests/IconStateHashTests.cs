@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.IO.Compression;
 using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.Core.Launch;
 using GroupsOnTaskbar.Core.Models;
@@ -520,4 +521,347 @@ public sealed class IconStateHashTests
                     resolvedPath,
                     null),
                 null));
+}
+
+public sealed class IconPngFrameValidationTests
+{
+    [Fact]
+    public async Task Portable_png_encoding_has_valid_chunks_and_crc()
+    {
+        var png = await IconImageWriter.EncodePngAsync(
+            new byte[] { 0x20, 0x40, 0x60, 0xff },
+            1,
+            1);
+
+        AssertValidPngChunks(png);
+    }
+
+    [Fact]
+    public async Task IsValidIco_accepts_valid_ancillary_png_chunks()
+    {
+        var valid = await CreateValidIcoAsync();
+        var png = ExtractPng(valid);
+        var ihdr = FindChunk(png, "IHDR"u8);
+        var ihdrEnd = ihdr + 12 + checked((int)ReadChunkLength(png, ihdr));
+        var withSrgb = new byte[png.Length + 13];
+        png.AsSpan(0, ihdrEnd).CopyTo(withSrgb);
+        CreateChunk("sRGB"u8, [0]).CopyTo(withSrgb, ihdrEnd);
+        png.AsSpan(ihdrEnd).CopyTo(withSrgb.AsSpan(ihdrEnd + 13));
+
+        Assert.True(IsValid(ReplacePng(valid, withSrgb)));
+    }
+
+    [Fact]
+    public async Task IsValidIco_rejects_truncated_png_frames()
+    {
+        var valid = await CreateValidIcoAsync();
+
+        Assert.True(IsValid(valid));
+        Assert.False(IsValid(ReplacePng(
+            valid,
+            ExtractPng(valid).AsSpan(0, 8).ToArray())));
+        Assert.False(IsValid(ReplacePng(
+            valid,
+            ExtractPng(valid)[..^12])));
+    }
+
+    [Fact]
+    public async Task IsValidIco_rejects_bad_ihdr_and_chunk_crc()
+    {
+        var valid = await CreateValidIcoAsync();
+        var wrongWidth = ExtractPng(valid);
+        var ihdr = FindChunk(wrongWidth, "IHDR"u8);
+        BinaryPrimitives.WriteUInt32BigEndian(
+            wrongWidth.AsSpan(ihdr + 8),
+            255);
+        RewriteChunkCrc(wrongWidth, ihdr);
+
+        Assert.False(IsValid(ReplacePng(valid, wrongWidth)));
+
+        var wrongCrc = ExtractPng(valid);
+        ihdr = FindChunk(wrongCrc, "IHDR"u8);
+        var crcOffset = ihdr + 8
+            + checked((int)ReadChunkLength(wrongCrc, ihdr));
+        wrongCrc[crcOffset] ^= 0xff;
+
+        Assert.False(IsValid(ReplacePng(valid, wrongCrc)));
+
+        var oversizedChunk = ExtractPng(valid);
+        ihdr = FindChunk(oversizedChunk, "IHDR"u8);
+        BinaryPrimitives.WriteUInt32BigEndian(
+            oversizedChunk.AsSpan(ihdr),
+            uint.MaxValue);
+        Assert.False(IsValid(ReplacePng(valid, oversizedChunk)));
+    }
+
+    [Fact]
+    public async Task IsValidIco_rejects_bad_filter_and_scanline_length()
+    {
+        var valid = await CreateValidIcoAsync();
+        var scanlines = DecompressIdat(ExtractPng(valid));
+
+        Assert.Equal(256 * (1 + (256 * 4)), scanlines.Length);
+        var badFilter = scanlines.ToArray();
+        badFilter[0] = 5;
+        Assert.False(IsValid(ReplacePng(
+            valid,
+            ReplaceIdat(ExtractPng(valid), Compress(badFilter)))));
+
+        Assert.False(IsValid(ReplacePng(
+            valid,
+            ReplaceIdat(
+                ExtractPng(valid),
+                Compress(scanlines.AsSpan(0, scanlines.Length - 1))))));
+    }
+
+    [Fact]
+    public async Task IsValidIco_rejects_wrong_iend_and_trailing_bytes()
+    {
+        var valid = await CreateValidIcoAsync();
+        var missingIend = ExtractPng(valid);
+        var iend = FindChunk(missingIend, "IEND"u8);
+        Assert.False(IsValid(ReplacePng(
+            valid,
+            missingIend.AsSpan(0, iend).ToArray())));
+
+        var wrongIend = missingIend.AsSpan(0, iend).ToArray();
+        wrongIend = [.. wrongIend, .. CreateChunk("IEND"u8, [0])];
+        Assert.False(IsValid(ReplacePng(valid, wrongIend)));
+
+        var trailing = ExtractPng(valid);
+        trailing = [.. trailing, 0];
+        Assert.False(IsValid(ReplacePng(valid, trailing)));
+    }
+
+    private static async Task<byte[]> CreateValidIcoAsync()
+    {
+        var pixels = new byte[16 * 16 * 4];
+        for (var offset = 0; offset < pixels.Length; offset += 4)
+        {
+            pixels[offset] = 0xe0;
+            pixels[offset + 1] = 0x70;
+            pixels[offset + 2] = 0x20;
+            pixels[offset + 3] = 0xff;
+        }
+
+        using var output = new MemoryStream();
+        await IconImageWriter.WriteIcoAsync(
+            output,
+            pixels,
+            16,
+            16);
+        return output.ToArray();
+    }
+
+    private static bool IsValid(byte[] ico)
+    {
+        using var stream = new MemoryStream(ico);
+        return IconImageWriter.IsValidIco(stream);
+    }
+
+    private static byte[] ExtractPng(byte[] ico)
+    {
+        var entryOffset = 6 + (16 * 6);
+        var length = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(
+            ico.AsSpan(entryOffset + 8)));
+        var offset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(
+            ico.AsSpan(entryOffset + 12)));
+        return ico.AsSpan(offset, length).ToArray();
+    }
+
+    private static byte[] ReplacePng(byte[] ico, ReadOnlySpan<byte> png)
+    {
+        var entryOffset = 6 + (16 * 6);
+        var offset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(
+            ico.AsSpan(entryOffset + 12)));
+        var result = new byte[checked(offset + png.Length)];
+        ico.AsSpan(0, offset).CopyTo(result);
+        png.CopyTo(result.AsSpan(offset));
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            result.AsSpan(entryOffset + 8),
+            checked((uint)png.Length));
+        return result;
+    }
+
+    private static int FindChunk(byte[] png, ReadOnlySpan<byte> type)
+    {
+        var position = 8;
+        while (position <= png.Length - 12)
+        {
+            if (png.AsSpan(position + 4, 4).SequenceEqual(type))
+            {
+                return position;
+            }
+
+            position = checked(
+                position + 12 + (int)ReadChunkLength(png, position));
+        }
+
+        throw new InvalidDataException("The PNG chunk was not found.");
+    }
+
+    private static uint ReadChunkLength(byte[] png, int position)
+        => BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(position));
+
+    private static byte[] DecompressIdat(byte[] png)
+    {
+        using var compressed = new MemoryStream();
+        var position = 8;
+        while (position <= png.Length - 12)
+        {
+            var length = checked((int)ReadChunkLength(png, position));
+            var data = png.AsSpan(position + 8, length);
+            if (png.AsSpan(position + 4, 4).SequenceEqual("IDAT"u8))
+            {
+                compressed.Write(data);
+            }
+
+            position = checked(position + length + 12);
+        }
+
+        compressed.Position = 0;
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(
+            compressed,
+            CompressionMode.Decompress,
+            leaveOpen: true))
+        {
+            zlib.CopyTo(output);
+        }
+
+        return output.ToArray();
+    }
+
+    private static byte[] ReplaceIdat(byte[] png, byte[] compressed)
+    {
+        var first = FindChunk(png, "IDAT"u8);
+        var after = first;
+        do
+        {
+            after = checked(
+                after + 12 + (int)ReadChunkLength(png, after));
+        }
+        while (after <= png.Length - 12
+            && png.AsSpan(after + 4, 4).SequenceEqual("IDAT"u8));
+
+        using var output = new MemoryStream();
+        output.Write(png.AsSpan(0, first));
+        WriteChunk(output, "IDAT"u8, compressed);
+        output.Write(png.AsSpan(after));
+        return output.ToArray();
+    }
+
+    private static byte[] Compress(ReadOnlySpan<byte> data)
+    {
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(
+            output,
+            CompressionLevel.SmallestSize,
+            leaveOpen: true))
+        {
+            zlib.Write(data);
+        }
+
+        return output.ToArray();
+    }
+
+    private static byte[] CreateChunk(
+        ReadOnlySpan<byte> type,
+        ReadOnlySpan<byte> data)
+    {
+        using var output = new MemoryStream();
+        WriteChunk(output, type, data);
+        return output.ToArray();
+    }
+
+    private static void WriteChunk(
+        Stream output,
+        ReadOnlySpan<byte> type,
+        ReadOnlySpan<byte> data)
+    {
+        Span<byte> length = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(
+            length,
+            checked((uint)data.Length));
+        output.Write(length);
+        output.Write(type);
+        output.Write(data);
+        Span<byte> crc = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(crc, Crc32(type, data));
+        output.Write(crc);
+    }
+
+    private static void RewriteChunkCrc(byte[] png, int position)
+    {
+        var length = checked((int)ReadChunkLength(png, position));
+        var type = png.AsSpan(position + 4, 4);
+        var data = png.AsSpan(position + 8, length);
+        BinaryPrimitives.WriteUInt32BigEndian(
+            png.AsSpan(position + 8 + length),
+            Crc32(type, data));
+    }
+
+    private static void AssertValidPngChunks(byte[] png)
+    {
+        Assert.True(png.AsSpan(0, 8).SequenceEqual(
+            new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }));
+        var position = 8;
+        var sawIhdr = false;
+        var sawIdat = false;
+        var sawIend = false;
+        while (position <= png.Length - 12)
+        {
+            var length = checked((int)ReadChunkLength(png, position));
+            var type = png.AsSpan(position + 4, 4);
+            var data = png.AsSpan(position + 8, length);
+            Assert.Equal(
+                Crc32(type, data),
+                BinaryPrimitives.ReadUInt32BigEndian(
+                    png.AsSpan(position + 8 + length)));
+            sawIhdr |= type.SequenceEqual("IHDR"u8);
+            sawIdat |= type.SequenceEqual("IDAT"u8);
+            if (type.SequenceEqual("IEND"u8))
+            {
+                Assert.Equal(0, length);
+                Assert.Equal(png.Length, position + length + 12);
+                sawIend = true;
+            }
+
+            position = checked(position + length + 12);
+        }
+
+        Assert.Equal(png.Length, position);
+        Assert.True(sawIhdr);
+        Assert.True(sawIdat);
+        Assert.True(sawIend);
+    }
+
+    private static uint Crc32(
+        ReadOnlySpan<byte> type,
+        ReadOnlySpan<byte> data)
+    {
+        var crc = uint.MaxValue;
+        foreach (var value in type)
+        {
+            crc = Crc32Byte(crc, value);
+        }
+
+        foreach (var value in data)
+        {
+            crc = Crc32Byte(crc, value);
+        }
+
+        return crc ^ uint.MaxValue;
+    }
+
+    private static uint Crc32Byte(uint crc, byte value)
+    {
+        crc ^= value;
+        for (var bit = 0; bit < 8; bit++)
+        {
+            crc = (crc >> 1) ^ ((crc & 1) == 1 ? 0xedb88320u : 0);
+        }
+
+        return crc;
+    }
 }
