@@ -40,7 +40,7 @@ public sealed class SettingsUiStaticContractTests
             "SettingsWindow.xaml.cs"));
         var handler = GetMethodSource(source, $"private void {handlerName}");
         var savingCheck = handler.IndexOf(
-            "if (ViewModel.IsSaving)",
+            "if (ViewModel.IsInteractionLocked)",
             StringComparison.Ordinal);
         var selectionSync = handler.IndexOf(
             "SyncSelectionFromViewModel();",

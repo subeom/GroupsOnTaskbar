@@ -60,6 +60,7 @@
                         ScrollViewer.VerticalScrollBarVisibility="Disabled"
                         ScrollViewer.VerticalScrollMode="Disabled"
                         SelectionChanged="OnGroupListViewSelectionChanged"
+                        IsEnabled="{x:Bind ViewModel.CanSelectGroup, Mode=OneWay}"
                         SelectionMode="Single">
                         <ListView.ItemsPanel>
                             <ItemsPanelTemplate>

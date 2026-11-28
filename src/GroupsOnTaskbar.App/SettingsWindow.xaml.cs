@@ -43,7 +43,7 @@ public sealed partial class SettingsWindow : Window
 
     public event EventHandler? CancelRequested;
 
-    public event EventHandler<SettingsSavedEventArgs>? SaveCompleted;
+    public Func<SettingsSavedEventArgs, Task>? SaveCompletedAsync { get; set; }
 
     public SettingsViewModel ViewModel { get; }
 
@@ -70,7 +70,7 @@ public sealed partial class SettingsWindow : Window
         AppWindow sender,
         AppWindowClosingEventArgs args)
     {
-        if (ViewModel.IsSaving)
+        if (ViewModel.IsInteractionLocked)
         {
             args.Cancel = true;
         }
@@ -122,7 +122,7 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
-        if (ViewModel.IsSaving)
+        if (ViewModel.IsInteractionLocked)
         {
             SyncSelectionFromViewModel();
             return;
@@ -138,7 +138,7 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
-        if (ViewModel.IsSaving)
+        if (ViewModel.IsInteractionLocked)
         {
             SyncSelectionFromViewModel();
             return;
@@ -213,7 +213,7 @@ public sealed partial class SettingsWindow : Window
 
     private async void OnSaveButtonClick(object sender, RoutedEventArgs e)
     {
-        if (_isSaving || ViewModel.IsSaving)
+        if (_isSaving || ViewModel.IsInteractionLocked)
         {
             return;
         }
@@ -222,7 +222,13 @@ public sealed partial class SettingsWindow : Window
         {
             _isSaving = true;
             var savedConfiguration = await ViewModel.SaveAsync();
-            SaveCompleted?.Invoke(this, new SettingsSavedEventArgs(savedConfiguration));
+            ViewModel.IsApplyingSavedConfiguration = true;
+            var saveCompleted = SaveCompletedAsync;
+            if (saveCompleted is not null)
+            {
+                await saveCompleted(
+                    new SettingsSavedEventArgs(savedConfiguration));
+            }
         }
         catch (Exception)
         {
@@ -234,6 +240,7 @@ public sealed partial class SettingsWindow : Window
         }
         finally
         {
+            ViewModel.IsApplyingSavedConfiguration = false;
             _isSaving = false;
             SyncSelectionFromViewModel();
         }
@@ -241,7 +248,7 @@ public sealed partial class SettingsWindow : Window
 
     private void OnCancelButtonClick(object sender, RoutedEventArgs e)
     {
-        if (_isSaving || ViewModel.IsSaving)
+        if (_isSaving || ViewModel.IsInteractionLocked)
         {
             return;
         }

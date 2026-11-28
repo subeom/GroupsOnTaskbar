@@ -22,6 +22,7 @@ public sealed class SettingsViewModel : ObservableObject
     private long _entryShortcutRepairVersion;
     private long _latestErrorVersion;
     private bool _isSaving;
+    private bool _isApplyingSavedConfiguration;
     private bool _hasCommittedSave;
 
     public SettingsViewModel(SettingsSession session)
@@ -156,7 +157,28 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    public bool IsInteractionLocked => IsSaving;
+    public bool IsApplyingSavedConfiguration
+    {
+        get => _isApplyingSavedConfiguration;
+        set
+        {
+            if (!SetProperty(ref _isApplyingSavedConfiguration, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsInteractionLocked));
+            OnPropertyChanged(nameof(CanEditSettings));
+            OnPropertyChanged(nameof(CanSelectItems));
+            OnPropertyChanged(nameof(CanSave));
+            RaiseGroupCommandStateChanged();
+            RaiseShortcutCommandStateChanged();
+            OnPropertyChanged(nameof(CanDiscardChanges));
+        }
+    }
+
+    public bool IsInteractionLocked =>
+        IsSaving || IsApplyingSavedConfiguration;
 
     public bool CanEditSettings => !IsInteractionLocked;
 
@@ -194,35 +216,35 @@ public sealed class SettingsViewModel : ObservableObject
 
     public EntryShortcutSyncResult[] LastEntryShortcutSyncResults { get; private set; } = [];
 
-    public bool CanAddGroup => !IsSaving && !string.IsNullOrWhiteSpace(GroupNameInput);
+    public bool CanAddGroup => CanEditSettings && !string.IsNullOrWhiteSpace(GroupNameInput);
 
-    public bool CanApplyGroupName => !IsSaving
+    public bool CanApplyGroupName => CanEditSettings
         && SelectedGroup is not null
         && !string.IsNullOrWhiteSpace(GroupNameInput);
 
-    public bool CanDeleteGroup => !IsSaving && SelectedGroup is not null;
+    public bool CanDeleteGroup => CanEditSettings && SelectedGroup is not null;
 
-    public bool CanMoveGroupUp => !IsSaving
+    public bool CanMoveGroupUp => CanEditSettings
         && SelectedGroup is not null
         && SelectedGroup.SortOrder > 0;
 
-    public bool CanMoveGroupDown => !IsSaving
+    public bool CanMoveGroupDown => CanEditSettings
         && SelectedGroup is not null
         && SelectedGroup.SortOrder < Groups.Count - 1;
 
-    public bool CanAddShortcut => !IsSaving && SelectedGroup is not null;
+    public bool CanAddShortcut => CanEditSettings && SelectedGroup is not null;
 
-    public bool CanApplyShortcutName => !IsSaving
+    public bool CanApplyShortcutName => CanEditSettings
         && SelectedShortcut is not null
         && !string.IsNullOrWhiteSpace(ShortcutDisplayNameInput);
 
-    public bool CanDeleteShortcut => !IsSaving && SelectedShortcut is not null;
+    public bool CanDeleteShortcut => CanEditSettings && SelectedShortcut is not null;
 
-    public bool CanMoveShortcutUp => !IsSaving
+    public bool CanMoveShortcutUp => CanEditSettings
         && SelectedShortcut is not null
         && SelectedShortcut.SortOrder > 0;
 
-    public bool CanMoveShortcutDown => !IsSaving
+    public bool CanMoveShortcutDown => CanEditSettings
         && SelectedShortcut is not null
         && SelectedShortcut.SortOrder < Shortcuts.Count - 1;
 
@@ -656,7 +678,7 @@ public sealed class SettingsViewModel : ObservableObject
 
     private bool RejectMutationWhileSaving()
     {
-        if (!IsSaving)
+        if (!IsInteractionLocked)
         {
             return false;
         }

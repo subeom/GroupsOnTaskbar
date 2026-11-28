@@ -58,7 +58,8 @@ public sealed class SettingsWindowController
             viewModel.ReportEntryShortcutRepairs(
                 _getStartupEntryRepairResults());
             var window = new SettingsWindow(viewModel);
-            window.SaveCompleted += OnSaveCompleted;
+            window.SaveCompletedAsync =
+                args => OnSaveCompletedAsync(window, args);
             window.CancelRequested += OnCancelRequested;
             window.Closed += (_, _) => OnWindowClosed(window);
 
@@ -71,9 +72,11 @@ public sealed class SettingsWindowController
         }
     }
 
-    private async void OnSaveCompleted(object? sender, SettingsSavedEventArgs e)
+    private async Task OnSaveCompletedAsync(
+        SettingsWindow window,
+        SettingsSavedEventArgs e)
     {
-        if (sender is not SettingsWindow window || !ReferenceEquals(window, _settingsWindow))
+        if (!ReferenceEquals(window, _settingsWindow))
         {
             return;
         }

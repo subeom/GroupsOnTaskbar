@@ -44,12 +44,15 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
             if (SetProperty(ref _missingRequestedGroupId, value))
             {
                 OnPropertyChanged(nameof(IsMissingRequestedGroup));
+                OnPropertyChanged(nameof(CanSelectGroup));
             }
         }
     }
 
     public bool IsMissingRequestedGroup =>
         MissingRequestedGroupId is not null;
+
+    public bool CanSelectGroup => !IsMissingRequestedGroup;
 
     public async Task LoadAsync(LauncherPresentation presentation, CancellationToken cancellationToken = default)
     {

@@ -649,6 +649,30 @@ public sealed class SettingsViewModelShortcutSyncTests
         Assert.Null(viewModel.ErrorMessage);
     }
 
+    [Fact]
+    public void ApplyingSavedConfiguration_LocksAllInteraction()
+    {
+        var viewModel = new SettingsViewModel(
+            new SettingsSession(
+                LauncherConfiguration.Empty,
+                new RecordingGroupStore(),
+                _ => true));
+
+        viewModel.IsApplyingSavedConfiguration = true;
+
+        Assert.True(viewModel.IsInteractionLocked);
+        Assert.False(viewModel.CanEditSettings);
+        Assert.False(viewModel.CanSelectItems);
+        Assert.False(viewModel.CanSave);
+        Assert.False(viewModel.CanAddGroup);
+
+        viewModel.IsApplyingSavedConfiguration = false;
+
+        Assert.False(viewModel.IsInteractionLocked);
+        Assert.True(viewModel.CanEditSettings);
+        Assert.True(viewModel.CanSave);
+    }
+
     private sealed class RecordingShortcutService
         : IEntryShortcutSyncService
     {

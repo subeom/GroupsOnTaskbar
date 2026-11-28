@@ -45,7 +45,7 @@ public partial class App : Application
         var pendingActivationCount = await RegisterActivationHandlerAsync();
         if (pendingActivationCount == 0)
         {
-            await ToggleLauncherAsync(
+            await RouteActivationAsync(
                 AppRuntimeContext.Options.GroupId);
         }
     }
@@ -159,7 +159,7 @@ public partial class App : Application
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await ToggleLauncherAsync(request.GroupId);
+            await RouteActivationAsync(request.GroupId);
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
@@ -180,6 +180,19 @@ public partial class App : Application
             {
             }
         }
+    }
+
+    private async Task RouteActivationAsync(Guid? requestedGroupId)
+    {
+        await EnsureLauncherWindowAsync();
+        if (AppRuntimeContext.Options.Mode == ApplicationMode.Manager
+            && requestedGroupId is null)
+        {
+            _settingsWindowController!.Open();
+            return;
+        }
+
+        await ToggleLauncherAsync(requestedGroupId);
     }
 
     private async Task ToggleLauncherAsync(Guid? requestedGroupId = null)

@@ -576,11 +576,11 @@ public sealed class EntryShortcutStaticContractTests
             "App.xaml.cs"));
 
         Assert.Contains(
-            "ToggleLauncherAsync(\n                AppRuntimeContext.Options.GroupId)",
+            "RouteActivationAsync(\n                AppRuntimeContext.Options.GroupId)",
             appSource,
             StringComparison.Ordinal);
         Assert.Contains(
-            "ToggleLauncherAsync(request.GroupId)",
+            "RouteActivationAsync(request.GroupId)",
             appSource,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -606,6 +606,107 @@ public sealed class EntryShortcutStaticContractTests
         Assert.Contains(
             "\"Group not found\"",
             appSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Manager_mode_routes_initial_and_null_requests_to_Settings()
+    {
+        var appSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
+
+        Assert.Contains(
+            "RouteActivationAsync(\n                AppRuntimeContext.Options.GroupId)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "RouteActivationAsync(request.GroupId)",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "AppRuntimeContext.Options.Mode == ApplicationMode.Manager",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "&& requestedGroupId is null",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "_settingsWindowController!.Open();",
+            appSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Orphan_group_selector_is_disabled_and_guarded()
+    {
+        var xaml = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "MainWindow.xaml"));
+        var windowSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "MainWindow.xaml.cs"));
+        var viewModelSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ViewModels",
+            "LauncherViewModel.cs"));
+
+        Assert.Contains(
+            "IsEnabled=\"{x:Bind ViewModel.CanSelectGroup, Mode=OneWay}\"",
+            xaml,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "if (!ViewModel.CanSelectGroup)",
+            windowSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "public bool CanSelectGroup => !IsMissingRequestedGroup;",
+            viewModelSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Settings_awaits_post_save_apply_under_interaction_lock()
+    {
+        var windowSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "SettingsWindow.xaml.cs"));
+        var controllerSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Windows",
+            "SettingsWindowController.cs"));
+        var viewModelSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ViewModels",
+            "SettingsViewModel.cs"));
+
+        Assert.Contains(
+            "ViewModel.IsApplyingSavedConfiguration = true;",
+            windowSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "await saveCompleted(",
+            windowSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "private async Task OnSaveCompletedAsync",
+            controllerSource,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "async void OnSaveCompleted",
+            controllerSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "IsSaving || IsApplyingSavedConfiguration",
+            viewModelSource,
             StringComparison.Ordinal);
     }
 

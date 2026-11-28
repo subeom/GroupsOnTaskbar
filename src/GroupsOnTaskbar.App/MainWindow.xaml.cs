@@ -90,6 +90,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!ViewModel.CanSelectGroup)
+        {
+            SyncSelectionFromViewModel();
+            return;
+        }
+
         ViewModel.SelectedGroup = GroupListView.SelectedItem as GroupViewModel;
     }
 
