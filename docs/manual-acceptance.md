@@ -1,32 +1,31 @@
 # Manual acceptance checklist
 
-Automated verification (build, unit tests, packaging) runs anywhere. The checks
-below require Windows Developer Mode and a machine-trusted signing certificate,
-both of which need administrator rights, so they must be run by a person on a
-Windows 11 desktop.
+Run these checks on a Windows 11 x64 desktop with the .NET 10 SDK installed.
 
-## One-time setup
+## Build and launch
 
-1. Enable Developer Mode: Settings → System → For developers → Developer Mode.
-2. Build and sign the package:
+1. Restore, build, and test from the repository root:
 
    ```powershell
-   .\scripts\New-DevelopmentPackage.ps1
+   dotnet restore GroupsOnTaskbar.sln
+   dotnet build GroupsOnTaskbar.sln -c Release
+   dotnet test tests/GroupsOnTaskbar.Tests/GroupsOnTaskbar.Tests.csproj -c Release
    ```
 
-3. Trust the certificate from an elevated PowerShell prompt:
+2. Publish the self-contained Windows x64 output:
 
    ```powershell
-   Import-Certificate -FilePath .\artifacts\package\TaskbarGroupsDevelopment.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+   dotnet publish src/GroupsOnTaskbar.App/GroupsOnTaskbar.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:Platform=x64 -o artifacts/publish/win-x64
    ```
 
-4. Install the package:
+3. Launch the executable from the publish directory:
 
    ```powershell
-   Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.0.0_x64.msix
+   artifacts\publish\win-x64\GroupsOnTaskbar.App.exe
    ```
 
-5. Pin **Taskbar Groups** to the taskbar from Start.
+4. Pin the current interim entry manually by right-clicking the running icon
+   on the taskbar and choosing **Pin to taskbar**.
 
 ## Taskbar behavior
 
@@ -67,4 +66,4 @@ Windows 11 desktop.
       "Settings could not be opened" and exits without overwriting the file.
 
 Settings and logs live under
-`%LOCALAPPDATA%\Packages\GroupsOnTaskbar.TaskbarGroups_*\LocalState\`.
+`%LOCALAPPDATA%\GroupsOnTaskbar\`.

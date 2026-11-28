@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -158,6 +159,99 @@ public sealed class ProjectStaticContractTests
         Assert.False(File.Exists(RepositoryPathLocator.Get(
             "scripts",
             "New-DevelopmentPackage.ps1")));
+    }
+
+    [Fact]
+    public void App_uses_an_unpackaged_per_user_data_root()
+    {
+        var source = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
+
+        Assert.DoesNotContain("ApplicationData.Current", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Windows.Storage", source, StringComparison.Ordinal);
+        Assert.Contains(
+            "Environment.SpecialFolder.LocalApplicationData",
+            source,
+            StringComparison.Ordinal);
+        Assert.Matches(
+            @"Path\.Combine\s*\(\s*[^,]+,\s*""GroupsOnTaskbar""\s*\)",
+            source);
+
+        var createRoot = source.IndexOf(
+            "Directory.CreateDirectory(dataRoot)",
+            StringComparison.Ordinal);
+        var createLogger = source.IndexOf(
+            "new LocalFileLogger(dataRoot)",
+            StringComparison.Ordinal);
+        var createStore = source.IndexOf(
+            "new JsonGroupStore(dataRoot)",
+            StringComparison.Ordinal);
+        var createIcons = source.IndexOf(
+            "new ShortcutIconService(dataRoot",
+            StringComparison.Ordinal);
+        Assert.True(
+            createRoot >= 0
+            && createRoot < createLogger
+            && createRoot < createStore
+            && createRoot < createIcons,
+            "The data root must be created before its services are constructed.");
+    }
+
+    [Fact]
+    public void Launch_settings_contain_only_the_unpackaged_Project_profile()
+    {
+        var contents = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Properties",
+            "launchSettings.json"));
+        using var document = JsonDocument.Parse(contents);
+        var profile = Assert.Single(
+            document.RootElement
+                .GetProperty("profiles")
+                .EnumerateObject());
+
+        Assert.Equal("GroupsOnTaskbar.App (Unpackaged)", profile.Name);
+        Assert.Equal(
+            "Project",
+            profile.Value.GetProperty("commandName").GetString());
+        Assert.DoesNotContain("MsixPackage", contents, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void User_documentation_has_no_deleted_package_commands()
+    {
+        var paths = new[]
+        {
+            RepositoryPathLocator.Get("README.md"),
+            RepositoryPathLocator.Get("docs", "manual-acceptance.md")
+        };
+        var removedReferences = new[]
+        {
+            "New-DevelopmentPackage",
+            "Add-AppxPackage",
+            "MsixPackage",
+            "%LOCALAPPDATA%\\Packages\\GroupsOnTaskbar",
+            "Developer Mode",
+            "Import-Certificate",
+            "MSIX"
+        };
+
+        foreach (var path in paths)
+        {
+            var contents = File.ReadAllText(path);
+            foreach (var reference in removedReferences)
+            {
+                Assert.DoesNotContain(reference, contents, StringComparison.Ordinal);
+            }
+
+            Assert.Contains(
+                "%LOCALAPPDATA%\\GroupsOnTaskbar",
+                contents,
+                StringComparison.Ordinal);
+        }
     }
 
     [Fact]

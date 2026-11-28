@@ -9,7 +9,6 @@ using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Presentation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Storage;
 
 namespace GroupsOnTaskbar_App;
 
@@ -55,12 +54,14 @@ public partial class App : Application
             return Task.CompletedTask;
         }
 
-        var localFolderPath = ApplicationData.Current.LocalFolder.Path;
-        _logger = new LocalFileLogger(localFolderPath);
-        _groupStore = new JsonGroupStore(localFolderPath);
+        var dataRoot = GetUnpackagedDataRoot();
+        Directory.CreateDirectory(dataRoot);
+
+        _logger = new LocalFileLogger(dataRoot);
+        _groupStore = new JsonGroupStore(dataRoot);
         _startupConfigurationLoader = new StartupConfigurationLoader(_groupStore);
 
-        var iconService = new ShortcutIconService(localFolderPath, _logger);
+        var iconService = new ShortcutIconService(dataRoot, _logger);
         _launcherViewModel = new LauncherViewModel(iconService);
         var launchService = new ShellAppLaunchService(new ProcessShellExecutor());
 
@@ -80,6 +81,19 @@ public partial class App : Application
         _mainWindow.AppWindow.Hide();
 
         return Task.CompletedTask;
+    }
+
+    private static string GetUnpackagedDataRoot()
+    {
+        var localApplicationData = Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localApplicationData))
+        {
+            throw new InvalidOperationException(
+                "The local application data folder is unavailable.");
+        }
+
+        return Path.Combine(localApplicationData, "GroupsOnTaskbar");
     }
 
     private void RegisterActivationHandler()
