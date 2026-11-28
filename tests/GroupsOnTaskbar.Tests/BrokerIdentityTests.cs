@@ -73,7 +73,10 @@ public sealed class BrokerIdentityTests
     [InlineData("S-1")]
     [InlineData("S-1-5")]
     [InlineData("S--5-21-1234")]
+    [InlineData("S-0-5-0")]
     [InlineData("S-256-5-21-1234")]
+    [InlineData("S-2-5-21-1234")]
+    [InlineData("S-255-281474976710655-4294967295")]
     [InlineData("S--1-5-21-1234")]
     [InlineData("S-1--21-1234")]
     [InlineData("S-1-281474976710656-21-1234")]
@@ -102,8 +105,8 @@ public sealed class BrokerIdentityTests
     }
 
     [Theory]
-    [InlineData("S-0-0-0")]
-    [InlineData("S-255-281474976710655-4294967295")]
+    [InlineData("S-1-5-0")]
+    [InlineData(Sid)]
     [InlineData("S-1-0xFFFFFFFFFFFF-4294967295")]
     [InlineData("S-1-0x00aF-0")]
     [InlineData("S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15")]

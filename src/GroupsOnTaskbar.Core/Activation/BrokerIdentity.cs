@@ -28,7 +28,7 @@ public static class BrokerIdentity
         var valid =
             parts.Length is >= 4 and <= 3 + MaximumSubauthorityCount
             && string.Equals(parts[0], "S", StringComparison.Ordinal)
-            && IsDecimalWithinRange(parts[1], byte.MaxValue)
+            && IsValidRevision(parts[1])
             && IsValidIdentifierAuthority(parts[2])
             && parts.AsSpan(3).ToArray().All(
                 part => IsDecimalWithinRange(part, uint.MaxValue));
@@ -57,16 +57,27 @@ public static class BrokerIdentity
                 MaximumIdentifierAuthority)
             : IsDecimalWithinRange(value, MaximumIdentifierAuthority);
 
+    private static bool IsValidRevision(string value)
+        => TryParseDecimal(value, byte.MaxValue, out var revision)
+            && revision == 1;
+
     private static bool IsDecimalWithinRange(
         ReadOnlySpan<char> value,
         ulong maximum)
+        => TryParseDecimal(value, maximum, out _);
+
+    private static bool TryParseDecimal(
+        ReadOnlySpan<char> value,
+        ulong maximum,
+        out ulong result)
     {
+        result = 0;
         if (value.IsEmpty)
         {
             return false;
         }
 
-        ulong result = 0;
+        ulong parsed = 0;
         foreach (var character in value)
         {
             if (character is < '0' or > '9')
@@ -75,14 +86,16 @@ public static class BrokerIdentity
             }
 
             var digit = (ulong)(character - '0');
-            if (result > (maximum - digit) / 10)
+            if (digit > maximum
+                || parsed > (maximum - digit) / 10)
             {
                 return false;
             }
 
-            result = result * 10 + digit;
+            parsed = parsed * 10 + digit;
         }
 
+        result = parsed;
         return true;
     }
 
