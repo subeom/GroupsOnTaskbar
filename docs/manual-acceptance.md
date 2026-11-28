@@ -109,14 +109,18 @@ pwsh -NoProfile -File .\scripts\Verify-ManagerUi.ps1 `
 ```
 
 The `scripts/Verify-ManagerUi.ps1` gate refuses non-Windows hosts and refuses
-to run while another `GroupsOnTaskbar.App` process is active. It temporarily
-stages Corrupt, Unreadable, and UnsupportedSchema settings states, invokes each
-state Exit action through native Windows UI Automation, and restores the
-original settings file in `finally`. `State All` also stages a valid v2 file,
-drives groups **A** and **B**, verifies each group's two accessible app names,
+to run while another `GroupsOnTaskbar.App` process is active. Before staging
+test data, it moves the settings, reset/journal and lock files, Start entries,
+generated icons and caches, deletion ledger, and logs into an isolated
+temporary gate root. It restores every moved path in `finally`, after stopping
+the test process, and fails rather than reporting success if that process exits
+during a save/close round trip. It temporarily stages Corrupt, Unreadable, and
+UnsupportedSchema settings states and invokes each state Exit action through
+native Windows UI Automation. `State All` also stages a valid v2 file, drives
+groups **A** and **B**, verifies each group's two accessible app names,
 reorders the second group, saves, reopens, and repeats for 10 cycles. A
-successful run prints exactly `MANAGER_UIA_OK` after its final persisted-order
-check.
+successful run prints exactly `MANAGER_UIA_OK` after restoration and its final
+persisted-order check.
 
 - [ ] Task 20 native UIA gate completed successfully on a real Windows 11 x64
       host. Leave this unchecked until the command above is actually run there.

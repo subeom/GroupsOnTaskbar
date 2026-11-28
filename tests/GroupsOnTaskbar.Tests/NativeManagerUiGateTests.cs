@@ -82,4 +82,78 @@ public sealed class NativeManagerUiGateTests
             script,
             StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Native_Manager_UIA_gate_snapshots_all_external_runtime_state()
+    {
+        var script = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "scripts",
+                "Verify-ManagerUi.ps1"));
+
+        Assert.All(
+            [
+                "$env:TEMP",
+                "TaskbarGroups-ManagerUi-",
+                "Move-IfExists",
+                "Restore-MovedPath",
+                "Save-ManagerUiExternalState",
+                "Restore-ManagerUiExternalState",
+                "$startFolderPath",
+                "$iconOutputPath",
+                "$deletionLedgerPath",
+                "$syncLeasePath",
+                "$resetJournalPath",
+                "$writerLockPath",
+                "$iconCachePath",
+                "$logsPath",
+                "settings-v1.pre-reset-*.json",
+                ".settings-v1.json.*.tmp",
+                ".entry-shortcut-deletions.json.*.tmp",
+                "Remove-NewEmptyManagerUiParents"
+            ],
+            contract => Assert.Contains(
+                contract,
+                script,
+                StringComparison.Ordinal));
+
+        var cleanup = script[
+            script.LastIndexOf(
+                "finally {",
+                StringComparison.Ordinal)..];
+        var stop = cleanup.IndexOf(
+            "Stop-TrackedManagerProcesses",
+            StringComparison.Ordinal);
+        var remove = cleanup.IndexOf(
+            "Remove-ManagerUiTestState",
+            StringComparison.Ordinal);
+        var restore = cleanup.IndexOf(
+            "Restore-ManagerUiExternalState",
+            StringComparison.Ordinal);
+        Assert.True(stop >= 0 && remove > stop && restore > remove);
+    }
+
+    [Fact]
+    public void Native_Manager_UIA_round_trip_fails_on_process_exit()
+    {
+        var script = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "scripts",
+                "Verify-ManagerUi.ps1"));
+
+        Assert.All(
+            [
+                "[bool] $RequireAlive = $true",
+                "[switch] $FailOnProcessExit",
+                "Assert-ManagerProcessAlive",
+                "-RequireAlive $true",
+                "-FailOnProcessExit",
+                "Manager exited while the round-trip save was being completed.",
+                "Manager exited while the round trip was closing its window."
+            ],
+            contract => Assert.Contains(
+                contract,
+                script,
+                StringComparison.Ordinal));
+    }
 }

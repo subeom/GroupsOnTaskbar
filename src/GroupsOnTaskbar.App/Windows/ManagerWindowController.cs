@@ -73,17 +73,35 @@ public sealed class ManagerWindowController
         {
             _launcherWindowController.Hide();
 
-            if (_managerWindow is not null)
+            var currentConfiguration = _getCurrentConfiguration();
+            var existingWindow = _managerWindow;
+            if (existingWindow is not null)
             {
-                SetManagerState(
-                    _managerWindow.ViewModel,
-                    startupLoadState,
-                    runtimeUnavailableMessage);
-                _managerWindow.Activate();
-                return;
+                var shouldRebuild =
+                    runtimeUnavailableMessage is null
+                    && ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
+                        existingWindow.ViewModel.State,
+                        startupLoadState,
+                        currentConfiguration);
+                if (shouldRebuild)
+                {
+                    existingWindow.Close();
+                    if (ReferenceEquals(existingWindow, _managerWindow))
+                    {
+                        OnWindowClosed(existingWindow);
+                    }
+                }
+                else
+                {
+                    SetManagerState(
+                        existingWindow.ViewModel,
+                        startupLoadState,
+                        runtimeUnavailableMessage);
+                    existingWindow.Activate();
+                    return;
+                }
             }
 
-            var currentConfiguration = _getCurrentConfiguration();
             var session = new SettingsSession(
                 currentConfiguration,
                 _groupStore);

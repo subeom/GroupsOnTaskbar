@@ -31,18 +31,50 @@ public sealed class ManagerStateSourceContractTests
 
         var existingWindowBranch = GetRange(
             source,
-            "if (_managerWindow is not null)",
-            "var currentConfiguration = _getCurrentConfiguration();");
+            "var existingWindow = _managerWindow;",
+            "var session = new SettingsSession(");
+        Assert.Contains(
+            "ManagerWindowStateTransition.ShouldRebuildManagerViewModel(",
+            existingWindowBranch,
+            StringComparison.Ordinal);
         Assert.Contains(
             "SetManagerState(",
             existingWindowBranch,
             StringComparison.Ordinal);
         Assert.True(
             existingWindowBranch.IndexOf(
+                "existingWindow.Close();",
+                StringComparison.Ordinal)
+            > existingWindowBranch.IndexOf(
+                "ManagerWindowStateTransition.ShouldRebuildManagerViewModel(",
+                StringComparison.Ordinal));
+        Assert.True(
+            existingWindowBranch.IndexOf(
                 "SetManagerState(",
                 StringComparison.Ordinal)
             < existingWindowBranch.IndexOf(
-                "_managerWindow.Activate();",
+                "existingWindow.Activate();",
+                StringComparison.Ordinal));
+
+        var transitionSource = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "src",
+                "GroupsOnTaskbar.App",
+                "Windows",
+                "ManagerWindowStateTransition.cs"));
+        Assert.Contains(
+            "ShouldRebuildManagerViewModel(",
+            transitionSource,
+            StringComparison.Ordinal);
+        Assert.All(
+            [
+                "ConfigurationLoadKind.Loaded",
+                "ConfigurationLoadKind.MigratedFromV1",
+                "ConfigurationLoadKind.Missing"
+            ],
+            kind => Assert.Contains(
+                kind,
+                transitionSource,
                 StringComparison.Ordinal));
     }
 
@@ -83,10 +115,22 @@ public sealed class ManagerStateSourceContractTests
             "state = await _groupStore.LoadStateAsync();",
             openManager,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "_managerWindowController.Open(state);",
-            openManager,
+        var loadedConfig = openManager.IndexOf(
+            "_currentConfiguration = state.Configuration;",
             StringComparison.Ordinal);
+        var loadedOpen = openManager.IndexOf(
+            "_managerWindowController.Open(state);",
+            loadedConfig + 1,
+            StringComparison.Ordinal);
+        var missingConfig = openManager.IndexOf(
+            "_currentConfiguration = LauncherConfiguration.Empty;",
+            StringComparison.Ordinal);
+        var missingOpen = openManager.IndexOf(
+            "_managerWindowController.Open(state);",
+            missingConfig + 1,
+            StringComparison.Ordinal);
+        Assert.True(loadedConfig >= 0 && loadedOpen > loadedConfig);
+        Assert.True(missingConfig >= 0 && missingOpen > missingConfig);
         Assert.Contains(
             "ConfigurationLoadKind.Corrupt",
             openManager,

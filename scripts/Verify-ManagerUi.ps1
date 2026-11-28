@@ -40,11 +40,47 @@ if ([string]::IsNullOrWhiteSpace($localAppData)) {
 $dataRoot = Join-Path $localAppData "GroupsOnTaskbar"
 $settingsPath = Join-Path $dataRoot "settings-v1.json"
 $resetJournalPath = "${settingsPath}.reset-pending.json"
-$utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
-$automation = New-Object -ComObject "UIAutomationClient.CUIAutomation"
-if ($null -eq $automation) {
-    throw "The Windows UI Automation client could not be created."
+$writerLockPath = "${settingsPath}.lock"
+$deletionLedgerPath = Join-Path $dataRoot "entry-shortcut-deletions.json"
+$syncLeasePath = Join-Path $dataRoot "entry-shortcut-sync.lock"
+$iconCachePath = Join-Path $dataRoot "IconCache"
+$logsPath = Join-Path $dataRoot "Logs"
+
+$roamingAppData = [Environment]::GetFolderPath(
+    [Environment+SpecialFolder]::ApplicationData)
+if ([string]::IsNullOrWhiteSpace($roamingAppData)) {
+    throw "The Windows roaming application data folder was not found."
 }
+
+$startFolderPath = Join-Path `
+    $roamingAppData `
+    "Microsoft\Windows\Start Menu\Programs\Taskbar Groups"
+$iconOutputPath = Join-Path `
+    $localAppData `
+    "Taskbar Groups\Icons"
+$managerUiCreatedParentPaths = @(
+    @(
+        $dataRoot,
+        (Join-Path $localAppData "Taskbar Groups")
+    ) | Where-Object {
+        -not (Test-Path -LiteralPath $_)
+    }
+)
+
+if ([string]::IsNullOrWhiteSpace($env:TEMP)) {
+    throw "The Windows temporary folder was not found."
+}
+
+$managerUiGateRoot = Join-Path `
+    $env:TEMP `
+    "TaskbarGroups-ManagerUi-$([Guid]::NewGuid().ToString("N"))"
+$managerUiBackupRoot = Join-Path $managerUiGateRoot "backup"
+$movedManagerUiPaths =
+    [System.Collections.Generic.List[object]]::new()
+$gateProcessIds =
+    [System.Collections.Generic.HashSet[int]]::new()
+$utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
+$automation = $null
 
 $uiaProcessIdPropertyId = 30002
 $uiaControlTypePropertyId = 30003
@@ -62,20 +98,238 @@ else {
     @($State)
 }
 
-if ((Test-Path -LiteralPath $settingsPath -PathType Container)) {
-    throw "The real settings path is already a directory: $settingsPath"
-}
-if (Test-Path -LiteralPath $resetJournalPath) {
-    throw "Finish the pending settings reset before running this gate."
+function Move-ManagerUiPath {
+    param(
+        [string] $SourcePath,
+        [string] $DestinationPath
+    )
+
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            Move-Item `
+                -LiteralPath $SourcePath `
+                -Destination $DestinationPath
+            return
+        }
+        catch {
+            $isTransient = $_.Exception -is [IO.IOException] `
+                -or $_.Exception -is [UnauthorizedAccessException]
+            if (-not $isTransient
+                -or $timer.Elapsed.TotalSeconds -ge 10) {
+                throw
+            }
+
+            Start-Sleep -Milliseconds 100
+        }
+    }
 }
 
-$hadOriginalSettings = Test-Path -LiteralPath $settingsPath -PathType Leaf
-$originalSettingsBackupPath =
-    "${settingsPath}.uia-gate-$([Guid]::NewGuid().ToString("N"))"
-if ($hadOriginalSettings) {
-    Move-Item `
-        -LiteralPath $settingsPath `
-        -Destination $originalSettingsBackupPath
+function Move-IfExists {
+    param([string] $Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+
+    $null = New-Item `
+        -Path $managerUiBackupRoot `
+        -ItemType Directory `
+        -Force
+    $itemName = [IO.Path]::GetFileName($Path)
+    $backupPath = Join-Path `
+        $managerUiBackupRoot `
+        "$($movedManagerUiPaths.Count.ToString("D4"))-$itemName"
+    Move-ManagerUiPath `
+        -SourcePath $Path `
+        -DestinationPath $backupPath
+    $null = $movedManagerUiPaths.Add([pscustomobject] @{
+        OriginalPath = $Path
+        BackupPath = $backupPath
+    })
+}
+
+function Get-ManagerUiDataRootArtifacts {
+    if (-not (Test-Path -LiteralPath $dataRoot -PathType Container)) {
+        return @()
+    }
+
+    return @(
+        foreach ($pattern in @(
+            "settings-v1.pre-reset-*.json",
+            ".settings-v1.json.*.tmp",
+            ".entry-shortcut-deletions.json.*.tmp"
+        )) {
+            Get-ChildItem `
+                -LiteralPath $dataRoot `
+                -Filter $pattern `
+                -File `
+                -Force
+        }
+    )
+}
+
+function Save-ManagerUiExternalState {
+    $paths = @(
+        $settingsPath,
+        $resetJournalPath,
+        $writerLockPath,
+        $deletionLedgerPath,
+        $syncLeasePath,
+        $iconCachePath,
+        $logsPath,
+        $startFolderPath,
+        $iconOutputPath
+    )
+    foreach ($path in $paths) {
+        Move-IfExists -Path $path
+    }
+
+    $dataRootArtifacts = @(Get-ManagerUiDataRootArtifacts)
+    foreach ($dataRootArtifact in $dataRootArtifacts) {
+        Move-IfExists -Path $dataRootArtifact.FullName
+    }
+}
+
+function Restore-MovedPath {
+    param([object] $MovedPath)
+
+    if (-not (Test-Path -LiteralPath $MovedPath.BackupPath)) {
+        throw "The Manager UIA backup is missing: $($MovedPath.BackupPath)"
+    }
+
+    if (Test-Path -LiteralPath $MovedPath.OriginalPath) {
+        throw "The original Manager UIA path is occupied and cannot be restored: $($MovedPath.OriginalPath)"
+    }
+
+    $originalParent = Split-Path `
+        -LiteralPath $MovedPath.OriginalPath `
+        -Parent
+    $null = New-Item `
+        -Path $originalParent `
+        -ItemType Directory `
+        -Force
+    Move-ManagerUiPath `
+        -SourcePath $MovedPath.BackupPath `
+        -DestinationPath $MovedPath.OriginalPath
+}
+
+function Remove-ManagerUiTestPath {
+    param([string] $Path)
+
+    if (Test-Path -LiteralPath $Path) {
+        Remove-Item `
+            -LiteralPath $Path `
+            -Recurse `
+            -Force
+    }
+}
+
+function Remove-ManagerUiTestState {
+    $removalErrors = @()
+    $paths = @(
+        $settingsPath,
+        $resetJournalPath,
+        $writerLockPath,
+        $deletionLedgerPath,
+        $syncLeasePath,
+        $iconCachePath,
+        $logsPath,
+        $startFolderPath,
+        $iconOutputPath
+    )
+    foreach ($path in $paths) {
+        try {
+            Remove-ManagerUiTestPath -Path $path
+        }
+        catch {
+            $removalErrors += $_
+        }
+    }
+
+    $dataRootArtifacts = @(Get-ManagerUiDataRootArtifacts)
+    foreach ($dataRootArtifact in $dataRootArtifacts) {
+        try {
+            Remove-ManagerUiTestPath -Path $dataRootArtifact.FullName
+        }
+        catch {
+            $removalErrors += $_
+        }
+    }
+
+    if ($removalErrors.Count -gt 0) {
+        $removalMessages = @(
+            $removalErrors
+            | ForEach-Object { $_.Exception.Message }
+            | Select-Object -Unique
+        )
+        throw "Failed to remove Manager UIA test state: $($removalMessages -join '; ')"
+    }
+}
+
+function Restore-ManagerUiExternalState {
+    $restoreErrors = @()
+    for (
+        $index = $movedManagerUiPaths.Count - 1;
+        $index -ge 0;
+        $index--
+    ) {
+        try {
+            Restore-MovedPath `
+                -MovedPath $movedManagerUiPaths[$index]
+        }
+        catch {
+            $restoreErrors += $_
+        }
+    }
+
+    if ($restoreErrors.Count -gt 0) {
+        $restoreMessages = @(
+            $restoreErrors
+            | ForEach-Object { $_.Exception.Message }
+            | Select-Object -Unique
+        )
+        throw "Failed to restore Manager UIA external state: $($restoreMessages -join '; ')"
+    }
+}
+
+function Remove-NewEmptyManagerUiParents {
+    $parentErrors = @()
+    for (
+        $index = $managerUiCreatedParentPaths.Count - 1;
+        $index -ge 0;
+        $index--
+    ) {
+        $parentPath = [string]$managerUiCreatedParentPaths[$index]
+        if (-not (Test-Path -LiteralPath $parentPath -PathType Container)) {
+            continue
+        }
+
+        try {
+            $children = @(Get-ChildItem `
+                -LiteralPath $parentPath `
+                -Force)
+            if ($children.Count -gt 0) {
+                throw "New Manager UIA parent path is not empty: $parentPath"
+            }
+
+            Remove-Item `
+                -LiteralPath $parentPath `
+                -Force
+        }
+        catch {
+            $parentErrors += $_
+        }
+    }
+
+    if ($parentErrors.Count -gt 0) {
+        $parentMessages = @(
+            $parentErrors
+            | ForEach-Object { $_.Exception.Message }
+            | Select-Object -Unique
+        )
+        throw "Failed to remove new Manager UIA parent paths: $($parentMessages -join '; ')"
+    }
 }
 
 function Remove-TestSettings {
@@ -484,18 +738,35 @@ function Wait-UiButtonEnabled {
     throw "The UI Automation button was not enabled within $TimeoutSeconds seconds."
 }
 
+function Assert-ManagerProcessAlive {
+    param(
+        [System.Diagnostics.Process] $Process,
+        [string] $Operation
+    )
+
+    $Process.Refresh()
+    if ($Process.HasExited) {
+        throw "Manager exited $Operation."
+    }
+}
+
 function Wait-UiElementMissing {
     param(
         [object] $Scope,
         [string] $AutomationId,
         [System.Diagnostics.Process] $Process,
-        [int] $TimeoutSeconds = 20
+        [int] $TimeoutSeconds = 20,
+        [switch] $FailOnProcessExit
     )
 
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         $Process.Refresh()
         if ($Process.HasExited) {
+            if ($FailOnProcessExit) {
+                throw "Manager exited before UI Automation element '$AutomationId' disappeared."
+            }
+
             return
         }
 
@@ -505,6 +776,12 @@ function Wait-UiElementMissing {
             -Value $AutomationId `
             -Process $Process
         if ($null -eq $element) {
+            if ($FailOnProcessExit) {
+                Assert-ManagerProcessAlive `
+                    -Process $Process `
+                    -Operation "while UI Automation element '$AutomationId' disappeared"
+            }
+
             return
         }
 
@@ -519,7 +796,8 @@ function Wait-ManagerSaveCompletion {
         [object] $ManagerRoot,
         [object] $SaveButton,
         [System.Diagnostics.Process] $Process,
-        [int] $TimeoutSeconds = 30
+        [int] $TimeoutSeconds = 30,
+        [bool] $RequireAlive = $true
     )
 
     Start-Sleep -Milliseconds 100
@@ -527,6 +805,10 @@ function Wait-ManagerSaveCompletion {
     while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         $Process.Refresh()
         if ($Process.HasExited) {
+            if ($RequireAlive) {
+                throw "Manager exited while the round-trip save was being completed."
+            }
+
             return
         }
 
@@ -537,15 +819,20 @@ function Wait-ManagerSaveCompletion {
             -Value "ManagerRoot" `
             -Process $Process
         if ($null -eq $openRoot) {
+            if ($RequireAlive) {
+                Assert-ManagerProcessAlive `
+                    -Process $Process `
+                    -Operation "after the Manager window closed for save completion"
+            }
+
             return
         }
 
+        $isSaveComplete = $false
         try {
-            if ([bool](Get-UiProperty `
+            $isSaveComplete = [bool](Get-UiProperty `
                 -Element $SaveButton `
-                -PropertyId $uiaIsEnabledPropertyId)) {
-                return
-            }
+                -PropertyId $uiaIsEnabledPropertyId)
         }
         catch {
             $saveButton = Find-UiElement `
@@ -553,12 +840,20 @@ function Wait-ManagerSaveCompletion {
                 -PropertyId $uiaAutomationIdPropertyId `
                 -Value "ManagerSaveButton" `
                 -Process $Process
-            if ($null -eq $saveButton
+            $isSaveComplete = $null -eq $saveButton `
                 -or [bool](Get-UiProperty `
                     -Element $saveButton `
-                    -PropertyId $uiaIsEnabledPropertyId)) {
-                return
+                    -PropertyId $uiaIsEnabledPropertyId)
+        }
+
+        if ($isSaveComplete) {
+            if ($RequireAlive) {
+                Assert-ManagerProcessAlive `
+                    -Process $Process `
+                    -Operation "after the Manager save settled"
             }
+
+            return
         }
 
         Start-Sleep -Milliseconds 100
@@ -604,21 +899,59 @@ function Start-Manager {
         throw "The Manager process did not start."
     }
 
+    $null = $gateProcessIds.Add([int]$process.Id)
     return $process
 }
 
 function Stop-Manager {
     param([System.Diagnostics.Process] $Process)
 
-    $Process.Refresh()
-    if (-not $Process.HasExited) {
-        $Process.Kill()
-        if (-not $Process.WaitForExit(10000)) {
-            throw "Manager process $($Process.Id) did not terminate."
+    $processId = [int]$Process.Id
+    try {
+        $Process.Refresh()
+        if (-not $Process.HasExited) {
+            $Process.Kill()
+            if (-not $Process.WaitForExit(10000)) {
+                throw "Manager process $processId did not terminate."
+            }
+        }
+
+        $null = $gateProcessIds.Remove($processId)
+    }
+    finally {
+        $Process.Dispose()
+    }
+}
+
+function Stop-TrackedManagerProcesses {
+    $stopErrors = @()
+    foreach ($processId in @($gateProcessIds)) {
+        try {
+            $trackedProcess = Get-Process `
+                -Id $processId `
+                -ErrorAction SilentlyContinue
+            if ($null -eq $trackedProcess) {
+                $null = $gateProcessIds.Remove($processId)
+                continue
+            }
+
+            if ($trackedProcess.ProcessName
+                -eq "GroupsOnTaskbar.App") {
+                Stop-Manager -Process $trackedProcess
+            }
+            else {
+                $null = $gateProcessIds.Remove($processId)
+                $trackedProcess.Dispose()
+            }
+        }
+        catch {
+            $stopErrors += "Failed to stop tracked Manager process ${processId}: $($_.Exception.Message)"
         }
     }
 
-    $Process.Dispose()
+    if ($stopErrors.Count -gt 0) {
+        throw ($stopErrors -join "; ")
+    }
 }
 
 function Test-ManagerState {
@@ -686,7 +1019,7 @@ function Close-ManagerAfterSave {
     while ($timer.Elapsed.TotalSeconds -lt 20) {
         $Process.Refresh()
         if ($Process.HasExited) {
-            return
+            throw "Manager exited while the round trip was closing its window."
         }
 
         $managerRoot = Find-UiElement `
@@ -695,6 +1028,9 @@ function Close-ManagerAfterSave {
             -Value "ManagerRoot" `
             -Process $Process
         if ($null -eq $managerRoot) {
+            Assert-ManagerProcessAlive `
+                -Process $Process `
+                -Operation "after the Manager window closed"
             return
         }
 
@@ -727,7 +1063,11 @@ function Close-ManagerAfterSave {
                 -Scope $desktop `
                 -AutomationId "ManagerRoot" `
                 -Process $Process `
-                -TimeoutSeconds 20
+                -TimeoutSeconds 20 `
+                -FailOnProcessExit
+            Assert-ManagerProcessAlive `
+                -Process $Process `
+                -Operation "after the Manager Close action"
             return
         }
 
@@ -855,7 +1195,8 @@ function Test-ManagerRoundTrip {
                 Wait-ManagerSaveCompletion `
                     -ManagerRoot $managerRoot `
                     -SaveButton $saveButton `
-                    -Process $process
+                    -Process $process `
+                    -RequireAlive $true
 
                 $expectedOrder = $reordered
                 Close-ManagerAfterSave -Process $process
@@ -874,7 +1215,21 @@ function Test-ManagerRoundTrip {
     }
 }
 
+$managerUiStateSaved = $false
+$managerUiGateSucceeded = $false
 try {
+    $null = New-Item `
+        -Path $managerUiGateRoot `
+        -ItemType Directory `
+        -Force
+    Save-ManagerUiExternalState
+    $managerUiStateSaved = $true
+
+    $automation = New-Object -ComObject "UIAutomationClient.CUIAutomation"
+    if ($null -eq $automation) {
+        throw "The Windows UI Automation client could not be created."
+    }
+
     foreach ($managerState in $states) {
         if ($managerState -eq "RoundTrip") {
             Test-ManagerRoundTrip
@@ -883,15 +1238,61 @@ try {
             Test-ManagerState -Kind $managerState
         }
     }
+
+    $managerUiGateSucceeded = $true
 }
 finally {
-    Remove-TestSettings
-    if ($hadOriginalSettings
-        -and (Test-Path -LiteralPath $originalSettingsBackupPath)) {
-        Move-Item `
-            -LiteralPath $originalSettingsBackupPath `
-            -Destination $settingsPath
+    $cleanupErrors = @()
+    try {
+        Stop-TrackedManagerProcesses
+    }
+    catch {
+        $cleanupErrors += $_
+    }
+
+    if ($managerUiStateSaved) {
+        try {
+            Remove-ManagerUiTestState
+        }
+        catch {
+            $cleanupErrors += $_
+        }
+    }
+
+    try {
+        Restore-ManagerUiExternalState
+    }
+    catch {
+        $cleanupErrors += $_
+    }
+
+    if ($managerUiStateSaved) {
+        try {
+            Remove-NewEmptyManagerUiParents
+        }
+        catch {
+            $cleanupErrors += $_
+        }
+    }
+
+    if ($cleanupErrors.Count -eq 0
+        -and (Test-Path -LiteralPath $managerUiGateRoot)) {
+        Remove-Item `
+            -LiteralPath $managerUiGateRoot `
+            -Recurse `
+            -Force
+    }
+
+    if ($cleanupErrors.Count -gt 0) {
+        $cleanupMessages = @(
+            $cleanupErrors
+            | ForEach-Object { $_.Exception.Message }
+            | Select-Object -Unique
+        )
+        throw "Failed to clean up the Manager UIA gate: $($cleanupMessages -join '; ')"
     }
 }
 
-Write-Host "MANAGER_UIA_OK"
+if ($managerUiGateSucceeded) {
+    Write-Host "MANAGER_UIA_OK"
+}
