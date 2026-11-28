@@ -40,16 +40,9 @@ installed through an installer.
 
 ## Known issues
 
-The MVP publishes, saves settings correctly, and passes its full unit-test
-suite, but three problems remain open:
+The MVP publishes, saves settings correctly, and passes its portable unit-test
+suite, but two UI problems remain open:
 
-- **Startup is unreliable.** The unpackaged app sometimes launches and shows
-  the flyout, and sometimes exits immediately with `0x80004003` (`E_POINTER`)
-  raised inside `combase.dll`. The failure reproduces on the committed code as
-  well as on several attempted fixes, so it is not caused by any single recent
-  change. `ActivationCoordinator.RedirectToMainInstance` now guards against
-  null activation arguments and swallows redirect failures, which removes one
-  crash path but does not fully resolve the intermittent exit.
 - **Group and shortcut lists do not render their items.** Groups are created,
   selected, and written to `settings-v1.json` correctly, and the Add app button
   enables as expected, but neither `ListView` draws its rows. Moving the
@@ -71,8 +64,14 @@ dotnet test tests/GroupsOnTaskbar.Tests/GroupsOnTaskbar.Tests.csproj -c Release
 ```
 
 The WinUI build and publish steps require Windows because the Windows XAML
-compiler is part of the build. Interactive checks for a published Windows build
-are listed in
+compiler is part of the build. The same-user named-pipe and mutex suite is
+Windows-only as well:
+
+```powershell
+dotnet test tests/GroupsOnTaskbar.Windows.Tests/GroupsOnTaskbar.Windows.Tests.csproj -c Release -p:Platform=x64 --filter NamedPipeActivationBrokerTests
+```
+
+Interactive checks for a published Windows build are listed in
 [docs/manual-acceptance.md](docs/manual-acceptance.md).
 
 ## Configuration and logs

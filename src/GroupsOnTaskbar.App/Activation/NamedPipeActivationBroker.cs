@@ -1,0 +1,575 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using GroupsOnTaskbar.Core.Activation;
+
+namespace GroupsOnTaskbar.App.Activation;
+
+public sealed class NamedPipeActivationBroker : IAsyncDisposable
+{
+    public const int MaxFramePayloadBytes = 32 * 1024;
+
+    private static readonly TimeSpan MaximumFutureSkew =
+        TimeSpan.FromMinutes(5);
+
+    private readonly object _gate = new();
+    private readonly string _sid;
+    private readonly Guid? _groupId;
+    private readonly string _pipeName;
+    private CancellationTokenSource? _lifetimeCancellation;
+    private Task? _serverLoop;
+    private Task? _stopTask;
+    private bool _started;
+    private bool _disposed;
+
+    public NamedPipeActivationBroker(string sid, Guid? groupId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sid);
+
+        _sid = sid;
+        _groupId = groupId;
+        _pipeName = groupId is null
+            ? BrokerIdentity.ManagerPipeName(sid)
+            : BrokerIdentity.GroupPipeName(sid, groupId.Value);
+    }
+
+    public event Func<ActivationRequest, Task<ActivationResponse>>? RequestReceived;
+
+    public Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_started)
+            {
+                return Task.CompletedTask;
+            }
+
+            _started = true;
+            _lifetimeCancellation =
+                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+            try
+            {
+                var server = CreateServer();
+                _serverLoop = RunServerLoopAsync(
+                    server,
+                    _lifetimeCancellation.Token);
+                return Task.CompletedTask;
+            }
+            catch
+            {
+                _lifetimeCancellation.Dispose();
+                _lifetimeCancellation = null;
+                _started = false;
+                throw;
+            }
+        }
+    }
+
+    public Task StopAsync()
+    {
+        lock (_gate)
+        {
+            if (_stopTask is not null)
+            {
+                return _stopTask;
+            }
+
+            if (!_started || _serverLoop is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            _lifetimeCancellation?.Cancel();
+            _stopTask = StopCoreAsync(
+                _serverLoop,
+                _lifetimeCancellation);
+            return _stopTask;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Task stopTask;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                stopTask = _stopTask ?? Task.CompletedTask;
+            }
+            else
+            {
+                _disposed = true;
+                stopTask = StopAsyncUnsafe();
+            }
+        }
+
+        await stopTask.ConfigureAwait(false);
+    }
+
+    public static async Task<ActivationResponse> SendAsync(
+        string sid,
+        ActivationRequest request,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sid);
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (timeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(timeout),
+                "A positive timeout is required.");
+        }
+
+        var pipeName = request.GroupId is null
+            ? BrokerIdentity.ManagerPipeName(sid)
+            : BrokerIdentity.GroupPipeName(sid, request.GroupId.Value);
+        var requestPayload = JsonSerializer.SerializeToUtf8Bytes(
+            request,
+            ActivationMessageJsonContext.Default.ActivationRequest);
+        if (requestPayload.Length > MaxFramePayloadBytes)
+        {
+            return ActivationResponse.Rejected(
+                request.ActivationId,
+                "The activation request exceeds the frame limit.");
+        }
+
+        var requestFrame = WithNewline(requestPayload);
+        using var totalTimeout =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        totalTimeout.CancelAfter(timeout);
+        var stopwatch = Stopwatch.StartNew();
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var remaining = timeout - stopwatch.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            var connectTimeout = attempt == 0
+                ? Max(
+                    TimeSpan.FromMilliseconds(25),
+                    TimeSpan.FromTicks(remaining.Ticks / 2))
+                : remaining;
+            if (connectTimeout > remaining)
+            {
+                connectTimeout = remaining;
+            }
+
+            try
+            {
+                return await SendAttemptAsync(
+                    pipeName,
+                    request.ActivationId,
+                    requestFrame,
+                    connectTimeout,
+                    totalTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+                when (!cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (TimeoutException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+            catch (InvalidDataException)
+            {
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return ActivationResponse.Rejected(
+            request.ActivationId,
+            "The activation broker did not acknowledge the request.");
+    }
+
+    private async Task RunServerLoopAsync(
+        NamedPipeServerStream firstServer,
+        CancellationToken cancellationToken)
+    {
+        var server = firstServer;
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await server.WaitForConnectionAsync(
+                        cancellationToken).ConfigureAwait(false);
+                    await ProcessConnectionAsync(
+                        server,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (IOException)
+                {
+                }
+                catch (ObjectDisposedException)
+                    when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                finally
+                {
+                    server.Dispose();
+                }
+
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    server = CreateServer();
+                }
+            }
+        }
+        finally
+        {
+            server.Dispose();
+        }
+    }
+
+    private async Task ProcessConnectionAsync(
+        NamedPipeServerStream server,
+        CancellationToken cancellationToken)
+    {
+        ActivationResponse response;
+        var frame = await ReadFrameAsync(
+            server,
+            cancellationToken).ConfigureAwait(false);
+        if (frame.Error is not null)
+        {
+            response = ActivationResponse.Rejected(Guid.Empty, frame.Error);
+        }
+        else
+        {
+            ActivationRequest? request;
+            try
+            {
+                request = JsonSerializer.Deserialize(
+                    frame.Payload,
+                    ActivationMessageJsonContext.Default.ActivationRequest);
+            }
+            catch (JsonException)
+            {
+                request = null;
+            }
+
+            if (request is null)
+            {
+                response = ActivationResponse.Rejected(
+                    Guid.Empty,
+                    "The activation request is not valid JSON.");
+            }
+            else if (ValidateRequest(request) is string validationError)
+            {
+                response = ActivationResponse.Rejected(
+                    request.ActivationId,
+                    validationError);
+            }
+            else
+            {
+                response = await DispatchAsync(
+                    request,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        await WriteFrameAsync(
+            server,
+            response,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ActivationResponse> DispatchAsync(
+        ActivationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var handler = RequestReceived;
+        if (handler is null)
+        {
+            return ActivationResponse.Rejected(
+                request.ActivationId,
+                "No activation handler is registered.");
+        }
+
+        try
+        {
+            var response = await handler(request).WaitAsync(
+                cancellationToken).ConfigureAwait(false);
+            if (response is null
+                || response.ActivationId != request.ActivationId)
+            {
+                return ActivationResponse.Rejected(
+                    request.ActivationId,
+                    "The activation handler returned an invalid response.");
+            }
+
+            return !Enum.IsDefined(response.Kind)
+                ? ActivationResponse.Rejected(
+                    request.ActivationId,
+                    "The activation handler returned an invalid response kind.")
+                : response;
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return ActivationResponse.Rejected(
+                request.ActivationId,
+                "The activation handler failed.");
+        }
+    }
+
+    private string? ValidateRequest(ActivationRequest request)
+    {
+        if (request.ProtocolVersion != BrokerProtocol.CurrentVersion)
+        {
+            return "The activation protocol version is not supported.";
+        }
+
+        if (request.ActivationId == Guid.Empty)
+        {
+            return "The activation ID is required.";
+        }
+
+        if (request.GroupId != _groupId)
+        {
+            return "The activation group does not match the broker.";
+        }
+
+        if (!Enum.IsDefined(request.Command))
+        {
+            return "The activation command is invalid.";
+        }
+
+        if (!Enum.IsDefined(request.Source))
+        {
+            return "The activation source is invalid.";
+        }
+
+        if (request.SentAtUtc == default
+            || request.SentAtUtc.Offset != TimeSpan.Zero
+            || request.SentAtUtc > DateTimeOffset.UtcNow + MaximumFutureSkew)
+        {
+            return "The activation timestamp is invalid.";
+        }
+
+        return null;
+    }
+
+    private NamedPipeServerStream CreateServer()
+    {
+        var security = new PipeSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(_sid),
+            PipeAccessRights.ReadWrite,
+            AccessControlType.Allow));
+
+        return NamedPipeServerStreamAcl.Create(
+            _pipeName,
+            PipeDirection.InOut,
+            maxNumberOfServerInstances: 1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,
+            inBufferSize: MaxFramePayloadBytes + 1,
+            outBufferSize: MaxFramePayloadBytes + 1,
+            security,
+            HandleInheritability.None,
+            additionalAccessRights: PipeAccessRights.ReadWrite);
+    }
+
+    private Task StopAsyncUnsafe()
+    {
+        if (_stopTask is not null)
+        {
+            return _stopTask;
+        }
+
+        if (!_started || _serverLoop is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        _lifetimeCancellation?.Cancel();
+        _stopTask = StopCoreAsync(
+            _serverLoop,
+            _lifetimeCancellation);
+        return _stopTask;
+    }
+
+    private static async Task StopCoreAsync(
+        Task serverLoop,
+        CancellationTokenSource? cancellationSource)
+    {
+        try
+        {
+            await serverLoop.ConfigureAwait(false);
+        }
+        finally
+        {
+            cancellationSource?.Dispose();
+        }
+    }
+
+    private static async Task<ActivationResponse> SendAttemptAsync(
+        string pipeName,
+        Guid activationId,
+        byte[] requestFrame,
+        TimeSpan connectTimeout,
+        CancellationToken cancellationToken)
+    {
+        await using var client = new NamedPipeClientStream(
+            ".",
+            pipeName,
+            PipeDirection.InOut,
+            PipeOptions.Asynchronous);
+        var timeoutMilliseconds = Math.Max(
+            1,
+            (int)Math.Min(
+                connectTimeout.TotalMilliseconds,
+                int.MaxValue));
+        await client.ConnectAsync(
+            timeoutMilliseconds,
+            cancellationToken).ConfigureAwait(false);
+        await client.WriteAsync(
+            requestFrame,
+            cancellationToken).ConfigureAwait(false);
+        await client.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+        var frame = await ReadFrameAsync(
+            client,
+            cancellationToken).ConfigureAwait(false);
+        if (frame.Error is not null || frame.Payload.Length == 0)
+        {
+            throw new InvalidDataException(frame.Error);
+        }
+
+        var response = JsonSerializer.Deserialize(
+            frame.Payload,
+            ActivationMessageJsonContext.Default.ActivationResponse)
+            ?? throw new InvalidDataException(
+                "The activation broker returned an empty response.");
+        if (!Enum.IsDefined(response.Kind)
+            || response.ActivationId != activationId)
+        {
+            throw new InvalidDataException(
+                "The activation broker returned an invalid response.");
+        }
+
+        return response;
+    }
+
+    private static async Task<FrameReadResult> ReadFrameAsync(
+        PipeStream stream,
+        CancellationToken cancellationToken)
+    {
+        var payload = new byte[MaxFramePayloadBytes];
+        var buffer = new byte[4096];
+        var payloadLength = 0;
+
+        while (true)
+        {
+            var read = await stream.ReadAsync(
+                buffer.AsMemory(),
+                cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return new FrameReadResult(
+                    [],
+                    "The activation frame ended before its newline.");
+            }
+
+            for (var index = 0; index < read; index++)
+            {
+                var value = buffer[index];
+                if (value == (byte)'\n')
+                {
+                    if (index != read - 1)
+                    {
+                        return new FrameReadResult(
+                            [],
+                            "The activation frame contains data after its newline.");
+                    }
+
+                    return new FrameReadResult(
+                        payload.AsSpan(0, payloadLength).ToArray(),
+                        null);
+                }
+
+                if (payloadLength == payload.Length)
+                {
+                    return new FrameReadResult(
+                        [],
+                        "The activation frame exceeds the 32 KiB limit.");
+                }
+
+                payload[payloadLength++] = value;
+            }
+        }
+    }
+
+    private static async Task WriteFrameAsync(
+        NamedPipeServerStream server,
+        ActivationResponse response,
+        CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(
+            response,
+            ActivationMessageJsonContext.Default.ActivationResponse);
+        if (payload.Length > MaxFramePayloadBytes)
+        {
+            payload = JsonSerializer.SerializeToUtf8Bytes(
+                ActivationResponse.Rejected(
+                    response.ActivationId,
+                    "The activation response exceeds the frame limit."),
+                ActivationMessageJsonContext.Default.ActivationResponse);
+        }
+
+        await server.WriteAsync(
+            WithNewline(payload),
+            cancellationToken).ConfigureAwait(false);
+        await server.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static byte[] WithNewline(ReadOnlySpan<byte> payload)
+    {
+        var frame = new byte[payload.Length + 1];
+        payload.CopyTo(frame);
+        frame[^1] = (byte)'\n';
+        return frame;
+    }
+
+    private static TimeSpan Max(TimeSpan left, TimeSpan right)
+        => left >= right ? left : right;
+
+    private readonly record struct FrameReadResult(
+        byte[] Payload,
+        string? Error);
+}

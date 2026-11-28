@@ -2,11 +2,13 @@ using GroupsOnTaskbar.App.Activation;
 using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.App.ViewModels;
 using GroupsOnTaskbar.App.Windows;
+using GroupsOnTaskbar.Core.Activation;
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Launch;
 using GroupsOnTaskbar.Core.Logging;
 using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Presentation;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -38,8 +40,11 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         await EnsureLauncherWindowAsync();
-        RegisterActivationHandler();
-        await ToggleLauncherAsync();
+        var pendingActivationCount = await RegisterActivationHandlerAsync();
+        if (pendingActivationCount == 0)
+        {
+            await ToggleLauncherAsync();
+        }
     }
 
     private Task EnsureLauncherWindowAsync()
@@ -94,15 +99,69 @@ public partial class App : Application
         return Path.Combine(localApplicationData, "GroupsOnTaskbar");
     }
 
-    private void RegisterActivationHandler()
+    private async Task<int> RegisterActivationHandlerAsync()
     {
         if (_isActivationHandlerRegistered)
         {
-            return;
+            return 0;
         }
 
-        ActivationCoordinator.RegisterActivationHandler(() => _ = ToggleLauncherAsync());
+        var dispatcherQueue = DispatcherQueue.GetForCurrentThread()
+            ?? throw new InvalidOperationException(
+                "A UI DispatcherQueue is required to register the activation handler.");
+        var pendingActivationCount =
+            await AppRuntimeContext.SetActivationHandlerAsync(
+                request => HandleBrokerActivationAsync(
+                    dispatcherQueue,
+                    request));
         _isActivationHandlerRegistered = true;
+        return pendingActivationCount;
+    }
+
+    private Task<ActivationResponse> HandleBrokerActivationAsync(
+        DispatcherQueue dispatcherQueue,
+        ActivationRequest request)
+    {
+        var completion = new TaskCompletionSource<ActivationResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!dispatcherQueue.TryEnqueue(
+            async () => await ProcessBrokerActivationAsync(
+                request,
+                completion)))
+        {
+            completion.TrySetResult(
+                ActivationResponse.Rejected(
+                    request.ActivationId,
+                    "The UI dispatcher is unavailable."));
+        }
+
+        return completion.Task;
+    }
+
+    private async Task ProcessBrokerActivationAsync(
+        ActivationRequest request,
+        TaskCompletionSource<ActivationResponse> completion)
+    {
+        try
+        {
+            await ToggleLauncherAsync();
+            completion.TrySetResult(
+                ActivationResponse.Ack(request.ActivationId));
+        }
+        catch (Exception exception)
+        {
+            if (_logger is not null)
+            {
+                await _logger.WriteAsync(
+                    "ActivationBroker",
+                    exception);
+            }
+
+            completion.TrySetResult(
+                ActivationResponse.Rejected(
+                    request.ActivationId,
+                    "The activation could not be applied."));
+        }
     }
 
     private async Task ToggleLauncherAsync()

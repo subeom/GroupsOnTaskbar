@@ -76,28 +76,40 @@ public sealed class CommandLineOptionsTests
     }
 
     [Fact]
-    public void Program_sets_process_AUMID_before_WinUI_initialization()
+    public void Program_orders_claim_and_broker_before_WinUI_initialization()
     {
         var source = File.ReadAllText(RepositoryPathLocator.Get(
             "src",
             "GroupsOnTaskbar.App",
             "Program.cs"));
+        var parse = source.IndexOf(
+            "CommandLineOptions.Parse",
+            StringComparison.Ordinal);
         var setAumid = source.IndexOf(
             "NativeMethods.SetCurrentProcessExplicitAppUserModelId",
             StringComparison.Ordinal);
+        var claim = source.IndexOf(
+            "SingleInstanceClaim.TryAcquireAsync",
+            StringComparison.Ordinal);
+        var redirect = source.IndexOf(
+            "NamedPipeActivationBroker.SendAsync",
+            StringComparison.Ordinal);
+        var startBroker = source.IndexOf(
+            "broker.StartAsync",
+            StringComparison.Ordinal);
         var initializeCom = source.IndexOf(
             "WinRT.ComWrappersSupport.InitializeComWrappers",
-            StringComparison.Ordinal);
-        var activate = source.IndexOf(
-            "ActivationCoordinator.RedirectToMainInstance",
             StringComparison.Ordinal);
         var startXaml = source.IndexOf(
             "XamlGeneratedProgram.XamlGeneratedMain",
             StringComparison.Ordinal);
 
-        Assert.True(setAumid >= 0);
-        Assert.True(initializeCom > setAumid);
-        Assert.True(activate > setAumid);
+        Assert.True(parse >= 0);
+        Assert.True(setAumid > parse);
+        Assert.True(claim > setAumid);
+        Assert.True(redirect > claim);
+        Assert.True(startBroker > claim);
+        Assert.True(initializeCom > startBroker);
         Assert.True(startXaml > setAumid);
     }
 }

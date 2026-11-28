@@ -289,6 +289,42 @@ public sealed class ProjectStaticContractTests
     }
 
     [Fact]
+    public void Solution_maps_the_Windows_tests_only_to_x64()
+    {
+        var lines = File.ReadAllLines(
+            RepositoryPathLocator.Get("GroupsOnTaskbar.sln"));
+        var projectLine = Assert.Single(
+            lines,
+            line => line.Contains(
+                @"tests\GroupsOnTaskbar.Windows.Tests\GroupsOnTaskbar.Windows.Tests.csproj",
+                StringComparison.Ordinal));
+        var match = Regex.Match(
+            projectLine,
+            @"Project\(""[^""]+""\)\s*=\s*""GroupsOnTaskbar\.Windows\.Tests"",\s*""[^""]+"",\s*""\{(?<guid>[0-9A-Fa-f-]+)\}""",
+            RegexOptions.CultureInvariant);
+        Assert.True(match.Success, "The Windows test project GUID was not found.");
+
+        var projectPrefix = $"{{{match.Groups["guid"].Value}}}.";
+        var mappings = lines
+            .Select(line => line.Trim())
+            .Where(line => line.StartsWith(
+                projectPrefix,
+                StringComparison.Ordinal))
+            .OrderBy(line => line, StringComparer.Ordinal)
+            .ToArray();
+        var expectedMappings = new[]
+        {
+            $"{{{match.Groups["guid"].Value}}}.Debug|x64.ActiveCfg = Debug|x64",
+            $"{{{match.Groups["guid"].Value}}}.Debug|x64.Build.0 = Debug|x64",
+            $"{{{match.Groups["guid"].Value}}}.Release|x64.ActiveCfg = Release|x64",
+            $"{{{match.Groups["guid"].Value}}}.Release|x64.Build.0 = Release|x64"
+        }.OrderBy(line => line, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(expectedMappings, mappings);
+    }
+
+    [Fact]
     public void App_manifest_preserves_Windows_compatibility_and_DPI_awareness()
     {
         var manifest = XDocument.Load(RepositoryPathLocator.Get(
@@ -416,6 +452,80 @@ public sealed class ProjectStaticContractTests
                     "launchSettings.json")),
             "MsixPackage",
             StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Activation_uses_same_user_broker_without_AppLifecycle()
+    {
+        var activationPath = RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Activation");
+        var removedFileName = "Activation" + "Coordinator.cs";
+        Assert.False(File.Exists(Path.Combine(activationPath, removedFileName)));
+
+        var productionSource = Directory
+            .EnumerateFiles(
+                RepositoryPathLocator.Get("src"),
+                "*.cs",
+                SearchOption.AllDirectories)
+            .Select(File.ReadAllText)
+            .ToArray();
+        var forbiddenTerms = new[]
+        {
+            "Microsoft.Windows." + "AppLifecycle",
+            "App" + "Instance",
+            "RedirectActivation" + "ToAsync",
+            "Activation" + "Coordinator"
+        };
+
+        Assert.All(
+            productionSource,
+            source => Assert.All(
+                forbiddenTerms,
+                term => Assert.DoesNotContain(
+                    term,
+                    source,
+                    StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Program_and_UI_route_activation_through_runtime_context()
+    {
+        var programSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Program.cs"));
+        var appSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "App.xaml.cs"));
+        var runtimeSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Activation",
+            "AppRuntimeContext.cs"));
+
+        Assert.Contains(
+            "AppRuntimeContext.DispatchAsync",
+            programSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "AppRuntimeContext.SetActivationHandlerAsync",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "HandleBrokerActivationAsync",
+            appSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "ConcurrentQueue<ActivationRequest>",
+            runtimeSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "MaxPendingActivations",
+            runtimeSource,
+            StringComparison.Ordinal);
     }
 
     private static XDocument LoadAppProject() =>

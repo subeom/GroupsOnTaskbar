@@ -61,5 +61,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\GroupsOnTaskbar.Core\GroupsOnTaskbar.Core.csproj" />
+    <InternalsVisibleTo Include="GroupsOnTaskbar.Windows.Tests" />
   </ItemGroup>
 </Project>
