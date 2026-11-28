@@ -189,11 +189,12 @@ public static class ConfigurationValidator
         string? entryFileName,
         ISet<string?> knownEntryFileNames)
     {
-        if (!EntryFileNamePolicy.IsValidFileName(entryFileName))
+        if (!EntryFileNamePolicy.IsValidGroupFileName(entryFileName))
         {
             issues.Add(new ValidationIssue(
                 field,
-                "The entry filename must be a valid Windows .lnk filename component."));
+                "The entry filename must be a valid Windows .lnk filename component "
+                + "and must not use the reserved Manager filename."));
         }
 
         if (!knownEntryFileNames.Add(entryFileName))

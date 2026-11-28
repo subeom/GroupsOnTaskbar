@@ -3,6 +3,7 @@ namespace GroupsOnTaskbar.Core.Paths;
 public static class EntryFileNamePolicy
 {
     public const int MaximumFileNameLength = 255;
+    public const string ManagerFileName = "Taskbar Groups Manager.lnk";
 
     private const string FallbackGroupName = "Taskbar Group";
     private const string LinkExtension = ".lnk";
@@ -38,11 +39,13 @@ public static class EntryFileNamePolicy
 
         var occupied = occupiedFileNames.ToHashSet(
             StringComparer.OrdinalIgnoreCase);
+        occupied.Add(ManagerFileName);
         var sanitizedName = SanitizeName(displayName);
         var shortFileName = BuildFileName(
             sanitizedName,
             id.ToString("N")[..8]);
-        if (!occupied.Contains(shortFileName))
+        if (!occupied.Contains(shortFileName)
+            && !IsManagerFileName(shortFileName))
         {
             return shortFileName;
         }
@@ -50,7 +53,8 @@ public static class EntryFileNamePolicy
         var fullFileName = BuildFileName(
             sanitizedName,
             id.ToString("N"));
-        if (occupied.Contains(fullFileName))
+        if (occupied.Contains(fullFileName)
+            || IsManagerFileName(fullFileName))
         {
             throw new InvalidOperationException(
                 "A unique entry filename could not be created for the group.");
@@ -86,6 +90,16 @@ public static class EntryFileNamePolicy
 
         return true;
     }
+
+    public static bool IsValidGroupFileName(string? entryFileName)
+        => IsValidFileName(entryFileName)
+            && !IsManagerFileName(entryFileName);
+
+    public static bool IsManagerFileName(string? entryFileName)
+        => string.Equals(
+            entryFileName,
+            ManagerFileName,
+            StringComparison.OrdinalIgnoreCase);
 
     private static string SanitizeName(string? displayName)
     {

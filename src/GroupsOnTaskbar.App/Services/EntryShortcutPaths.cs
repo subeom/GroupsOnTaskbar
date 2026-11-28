@@ -6,7 +6,8 @@ public static class EntryShortcutPaths
 {
     public const int MaximumFileNameLength =
         EntryFileNamePolicy.MaximumFileNameLength;
-    public const string ManagerFileName = "Taskbar Groups Manager.lnk";
+    public const string ManagerFileName =
+        EntryFileNamePolicy.ManagerFileName;
 
     public static string CreateFileName(Guid id, string displayName)
         => EntryFileNamePolicy.CreateFileName(id, displayName);

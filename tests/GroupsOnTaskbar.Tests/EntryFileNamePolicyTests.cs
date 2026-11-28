@@ -68,6 +68,35 @@ public sealed class EntryFileNamePolicyTests
     }
 
     [Fact]
+    public void CreateFileName_ReservesManagerFileName()
+    {
+        var fileName = EntryFileNamePolicy.CreateFileName(
+            GroupId,
+            "Taskbar Groups Manager");
+
+        Assert.Equal(
+            EntryFileNamePolicy.ManagerFileName,
+            "Taskbar Groups Manager.lnk");
+        Assert.NotEqual(
+            EntryFileNamePolicy.ManagerFileName,
+            fileName,
+            StringComparer.OrdinalIgnoreCase);
+        Assert.True(
+            EntryFileNamePolicy.IsValidGroupFileName(fileName));
+    }
+
+    [Theory]
+    [InlineData("Taskbar Groups Manager.lnk")]
+    [InlineData("TASKBAR GROUPS MANAGER.LNK")]
+    public void IsValidGroupFileName_RejectsReservedManagerFileName(
+        string fileName)
+    {
+        Assert.True(EntryFileNamePolicy.IsValidFileName(fileName));
+        Assert.False(EntryFileNamePolicy.IsValidGroupFileName(fileName));
+        Assert.True(EntryFileNamePolicy.IsManagerFileName(fileName));
+    }
+
+    [Fact]
     public void CreateFileName_RejectsCollisionOfShortAndFullNames()
     {
         var shortName = EntryFileNamePolicy.CreateFileName(GroupId, "Work");

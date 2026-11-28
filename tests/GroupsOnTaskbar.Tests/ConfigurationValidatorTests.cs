@@ -589,6 +589,28 @@ public sealed class ConfigurationValidatorTests
         Assert.Equal("groups[1].entryFileName", issue.Field);
     }
 
+    [Theory]
+    [InlineData("Taskbar Groups Manager.lnk")]
+    [InlineData("TASKBAR GROUPS MANAGER.LNK")]
+    public void Validate_WhenEntryFileNameUsesReservedManagerName_ReportsGroupField(
+        string entryFileName)
+    {
+        var group = new AppGroup(
+            Guid.NewGuid(),
+            "Group",
+            0,
+            entryFileName,
+            [],
+            GroupIconAppearance.Default);
+
+        var issues = ConfigurationValidator.Validate(
+            TestConfiguration.V2(group));
+
+        Assert.Contains(
+            issues,
+            issue => issue.Field == "groups[0].entryFileName");
+    }
+
     [Fact]
     public void Validate_AllowsDuplicateGroupNames()
     {

@@ -79,6 +79,7 @@ Interactive checks for a published Windows build are listed in
 Taskbar Groups stores per-user local data under:
 
 - Configuration: `%LOCALAPPDATA%\GroupsOnTaskbar\settings-v1.json`
+- Pending Start-entry deletions: `%LOCALAPPDATA%\GroupsOnTaskbar\entry-shortcut-deletions.json`
 - Logs: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.log`
 - Previous log after rotation: `%LOCALAPPDATA%\GroupsOnTaskbar\Logs\taskbar-groups.previous.log`
 
@@ -87,6 +88,8 @@ under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Taskbar Groups`. Each
 group keeps its registered `.lnk` filename when renamed so its stable group GUID
 continues to identify the entry. The default installed runtime executable is
 `%LOCALAPPDATA%\Programs\Taskbar Groups\GroupsOnTaskbar.App.exe`.
+Pending deletions are retried on a later synchronization without reconstructing
+the removed entry name.
 
 Taskbar pinning remains a manual user action. The app creates and repairs Start
 shortcuts but does not pin them to the taskbar or alter pinned-taskbar state.

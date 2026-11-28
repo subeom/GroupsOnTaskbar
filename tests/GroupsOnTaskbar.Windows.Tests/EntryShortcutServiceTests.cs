@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.Core.Activation;
 using GroupsOnTaskbar.Core.Models;
@@ -244,6 +245,49 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void CreateOrUpdate_RollbackCleanupFailureReturnsFailedAndPreservesCopy()
+    {
+        using var files = new TestFiles();
+        var original = CreateGroup(GroupId, "Original");
+        var replacement = CreateGroup(GroupId, "Replacement");
+        var outputPath = Path.Combine(files.Root, original.EntryFileName);
+        var service = CreateService(files);
+        Assert.True(service.CreateOrUpdate(
+            outputPath,
+            files.ExecutablePath,
+            original,
+            files.IconPath).IsSuccess);
+        var originalBytes = File.ReadAllBytes(outputPath);
+        var failingService = CreateService(
+            files,
+            new EntryShortcutServiceTestHooks
+            {
+                BeforeRollbackDelete = _ =>
+                    throw new IOException("simulated rollback cleanup failure")
+            });
+
+        var result = failingService.CreateOrUpdate(
+            outputPath,
+            files.ExecutablePath,
+            replacement,
+            files.IconPath);
+        var rollbackPath = Assert.Single(Directory.GetFiles(
+            files.Root,
+            $"*.{EntryShortcutService.RollbackLinkExtension}"));
+
+        Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
+        Assert.Equal("IOException", result.ExceptionType);
+        Assert.Contains(
+            "rollback",
+            result.SafeMessage!,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(originalBytes, File.ReadAllBytes(rollbackPath));
+        Assert.Equal(
+            replacement.Name,
+            service.Inspect(outputPath).Description);
+    }
+
+    [Fact]
     public void CreateOrUpdate_MissingExecutableOrIconRequiresRepair()
     {
         using var files = new TestFiles();
@@ -368,13 +412,71 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void Constructor_UsesLocalApplicationDataDeletionLedgerByDefault()
+    {
+        using var files = new TestFiles();
+        var service = new EntryShortcutService(
+            files.ExecutablePath,
+            files.IconPath,
+            files.Root);
+
+        Assert.Equal(
+            Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.LocalApplicationData),
+                "GroupsOnTaskbar",
+                "entry-shortcut-deletions.json"),
+            service.DeletionLedgerPath);
+    }
+
+    [Fact]
+    public void DeletionLedger_RoundTripsExactValidatedFileNames()
+    {
+        using var files = new TestFiles();
+        var ledger = new EntryShortcutDeletionLedger(
+            files.DeletionLedgerPath);
+        var fileName = CreateGroup(GroupId, "Work").EntryFileName;
+
+        ledger.Save([fileName]);
+
+        Assert.Equal(new[] { fileName }, ledger.Load());
+        Assert.Equal(new[] { fileName }, ReadLedgerEntryFileNames(files));
+    }
+
+    [Theory]
+    [InlineData("../outside.lnk")]
+    [InlineData("Taskbar Groups Manager.lnk")]
+    [InlineData("invalid-name.txt")]
+    public void DeletionLedger_RejectsTamperedFileNames(
+        string tamperedEntryFileName)
+    {
+        using var files = new TestFiles();
+        Directory.CreateDirectory(
+            Path.GetDirectoryName(files.DeletionLedgerPath)!);
+        File.WriteAllText(
+            files.DeletionLedgerPath,
+            JsonSerializer.Serialize(
+                new
+                {
+                    schemaVersion = EntryShortcutDeletionLedger.SchemaVersion,
+                    entryFileNames = new[] { tamperedEntryFileName }
+                }));
+        var ledger = new EntryShortcutDeletionLedger(
+            files.DeletionLedgerPath);
+
+        Assert.Throws<InvalidDataException>(ledger.Load);
+    }
+
+    [Fact]
     public void MissingStartEnvironmentReturnsTypedFailureAtSynchronization()
     {
         using var files = new TestFiles();
         var service = new EntryShortcutService(
             files.ExecutablePath,
             files.IconPath,
-            " ");
+            " ",
+            files.DeletionLedgerPath,
+            testHooks: null);
         var group = CreateGroup(GroupId, "Work");
 
         var results = service.SyncConfiguration(
@@ -409,6 +511,22 @@ public sealed class EntryShortcutServiceTests
     }
 
     [Fact]
+    public void Delete_WhenShortcutPathIsDirectory_ReturnsFailed()
+    {
+        using var files = new TestFiles();
+        var group = CreateGroup(GroupId, "Work");
+        var outputPath = Path.Combine(files.Root, group.EntryFileName);
+        Directory.CreateDirectory(outputPath);
+        var service = CreateService(files);
+
+        var result = service.Delete(group.EntryFileName);
+
+        Assert.Equal(EntryShortcutSyncStatus.Failed, result.Status);
+        Assert.Equal("IOException", result.ExceptionType);
+        Assert.True(Directory.Exists(outputPath));
+    }
+
+    [Fact]
     public void SyncConfiguration_UpdatesManagerGroupsAndExactDeletedEntry()
     {
         using var files = new TestFiles();
@@ -434,21 +552,204 @@ public sealed class EntryShortcutServiceTests
             Path.Combine(files.Root, retained.EntryFileName)));
         Assert.True(File.Exists(
             Path.Combine(files.Root, EntryShortcutPaths.ManagerFileName)));
+        Assert.Equal(
+            EntryShortcutSyncStatus.Updated,
+            Assert.Single(
+                synchronized,
+                result => result.Path == Path.Combine(
+                    files.Root,
+                    removed.EntryFileName)).Status);
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Fact]
+    public void SyncConfiguration_RestartRetriesDirectoryBlockedDeletion()
+    {
+        using var files = new TestFiles();
+        var removed = CreateGroup(GroupId, "Removed");
+        var previous = Configuration(removed);
+        var firstService = CreateService(files);
+        Assert.All(
+            firstService.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                previous),
+            result => Assert.True(result.IsSuccess));
+        var shortcutPath = Path.Combine(files.Root, removed.EntryFileName);
+        var originalBytes = File.ReadAllBytes(shortcutPath);
+        File.Delete(shortcutPath);
+        Directory.CreateDirectory(shortcutPath);
+
+        var firstRetry = firstService.SyncConfiguration(
+            previous,
+            LauncherConfiguration.Empty);
+        var blockedDeletion = Assert.Single(
+            firstRetry,
+            result => result.Path == shortcutPath);
+
+        Assert.Equal(EntryShortcutSyncStatus.Failed, blockedDeletion.Status);
+        Assert.True(Directory.Exists(shortcutPath));
+        Assert.Equal(
+            [removed.EntryFileName],
+            ReadLedgerEntryFileNames(files));
+
+        Directory.Delete(shortcutPath);
+        File.WriteAllBytes(shortcutPath, originalBytes);
+        var restartedService = CreateService(files);
+
+        var secondRetry = restartedService.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            LauncherConfiguration.Empty);
+        var completedDeletion = Assert.Single(
+            secondRetry,
+            result => result.Path == shortcutPath);
+
+        Assert.Equal(
+            EntryShortcutSyncStatus.Updated,
+            completedDeletion.Status);
+        Assert.False(File.Exists(shortcutPath));
+        Assert.Empty(ReadLedgerEntryFileNames(files));
+    }
+
+    [Theory]
+    [InlineData("../outside.lnk")]
+    [InlineData("Taskbar Groups Manager.lnk")]
+    [InlineData("invalid-name.txt")]
+    public void SyncConfiguration_TamperedLedgerReturnsFailedWithoutDeleting(
+        string tamperedEntryFileName)
+    {
+        using var files = new TestFiles();
+        var outsidePath = Path.Combine(
+            Path.GetDirectoryName(files.Root)!,
+            $"outside-{Guid.NewGuid():N}.lnk");
+        File.WriteAllText(outsidePath, "sentinel");
+        Directory.CreateDirectory(
+            Path.GetDirectoryName(files.DeletionLedgerPath)!);
+        File.WriteAllText(
+            files.DeletionLedgerPath,
+            JsonSerializer.Serialize(
+                new
+                {
+                    schemaVersion = EntryShortcutDeletionLedger.SchemaVersion,
+                    entryFileNames = new[] { tamperedEntryFileName }
+                }));
+        var service = CreateService(files);
+
+        try
+        {
+            var results = service.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                LauncherConfiguration.Empty);
+
+            var failure = Assert.Single(
+                results,
+                result => result.Status == EntryShortcutSyncStatus.Failed);
+            Assert.Equal("InvalidDataException", failure.ExceptionType);
+            Assert.Equal("sentinel", File.ReadAllText(outsidePath));
+            Assert.True(File.Exists(Path.Combine(
+                files.Root,
+                EntryShortcutPaths.ManagerFileName)));
+        }
+        finally
+        {
+            File.Delete(outsidePath);
+        }
+    }
+
+    [Fact]
+    public void SyncConfiguration_LedgerWriteFailureDoesNotDeleteEntry()
+    {
+        using var files = new TestFiles();
+        var removed = CreateGroup(GroupId, "Removed");
+        var previous = Configuration(removed);
+        var initialService = CreateService(files);
+        Assert.All(
+            initialService.SyncConfiguration(
+                LauncherConfiguration.Empty,
+                previous),
+            result => Assert.True(result.IsSuccess));
+        var shortcutPath = Path.Combine(files.Root, removed.EntryFileName);
+        var blockedParent = Path.Combine(files.Root, "blocked-state");
+        File.WriteAllText(blockedParent, "not a directory");
+        var failingService = new EntryShortcutService(
+            files.ExecutablePath,
+            files.IconPath,
+            files.Root,
+            Path.Combine(
+                blockedParent,
+                "entry-shortcut-deletions.json"),
+            testHooks: null);
+
+        var results = failingService.SyncConfiguration(
+            previous,
+            LauncherConfiguration.Empty);
+
+        Assert.Contains(
+            results,
+            result => result.Status == EntryShortcutSyncStatus.Failed
+                && result.Path.EndsWith(
+                    "entry-shortcut-deletions.json",
+                    StringComparison.OrdinalIgnoreCase));
+        Assert.True(File.Exists(shortcutPath));
+    }
+
+    [Fact]
+    public void SyncConfiguration_RejectsGroupCollisionWithManager()
+    {
+        using var files = new TestFiles();
+        var collidingGroup = new AppGroup(
+            GroupId,
+            "Collision",
+            0,
+            EntryShortcutPaths.ManagerFileName,
+            [],
+            GroupIconAppearance.Default);
+        var service = CreateService(files);
+
+        var results = service.SyncConfiguration(
+            LauncherConfiguration.Empty,
+            Configuration(collidingGroup));
+        var managerPath = Path.Combine(
+            files.Root,
+            EntryShortcutPaths.ManagerFileName);
+        var collision = Assert.Single(
+            results,
+            result => result.Path == managerPath
+                && result.Status == EntryShortcutSyncStatus.RepairRequired);
+
+        Assert.Equal(EntryShortcutSyncStatus.Created, results[0].Status);
+        Assert.Equal(
+            "--manager",
+            service.Inspect(managerPath).Arguments);
+        Assert.Contains(
+            "reserved",
+            collision.SafeMessage!,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string[] ReadLedgerEntryFileNames(TestFiles files)
+    {
+        using var document = JsonDocument.Parse(
+            File.ReadAllBytes(files.DeletionLedgerPath));
+        var root = document.RootElement;
+        Assert.Equal(
+            EntryShortcutDeletionLedger.SchemaVersion,
+            root.GetProperty("schemaVersion").GetInt32());
+        return root
+            .GetProperty("entryFileNames")
+            .EnumerateArray()
+            .Select(element => element.GetString()!)
+            .ToArray();
     }
 
     private static EntryShortcutService CreateService(
         TestFiles files,
         EntryShortcutServiceTestHooks? testHooks = null)
-        => testHooks is null
-            ? new(
-                files.ExecutablePath,
-                files.IconPath,
-                files.Root)
-            : new(
-                files.ExecutablePath,
-                files.IconPath,
-                files.Root,
-                testHooks);
+        => new(
+            files.ExecutablePath,
+            files.IconPath,
+            files.Root,
+            files.DeletionLedgerPath,
+            testHooks);
 
     private static AppGroup CreateGroup(Guid id, string name)
         => new(
@@ -481,6 +782,10 @@ public sealed class EntryShortcutServiceTests
                 "GroupsOnTaskbar.App",
                 "Assets",
                 "AppIcon.ico");
+            DeletionLedgerPath = Path.Combine(
+                Root,
+                "State",
+                "entry-shortcut-deletions.json");
         }
 
         public string Root { get; }
@@ -488,6 +793,8 @@ public sealed class EntryShortcutServiceTests
         public string ExecutablePath { get; }
 
         public string IconPath { get; }
+
+        public string DeletionLedgerPath { get; }
 
         public void Dispose()
         {

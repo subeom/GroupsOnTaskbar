@@ -179,11 +179,15 @@ public sealed class EntryShortcutStaticContractTests
             "File.Move(",
             StringComparison.Ordinal);
         var rollbackCleanup = serviceSource.IndexOf(
-            "TryDeleteTemporaryFile(rollbackPath)",
+            "var rollbackCleanupFailure = DeleteRollbackCopy(rollbackPath)",
             StringComparison.Ordinal);
 
         Assert.Contains(
             "BeforeRollbackMove",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "BeforeRollbackDelete",
             serviceSource,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -204,9 +208,48 @@ public sealed class EntryShortcutStaticContractTests
             && rollbackCopy < publish
             && publish < finalInspection
             && finalInspection < rollbackCleanup);
+        Assert.DoesNotContain(
+            "TryDeleteTemporaryFile(rollbackPath)",
+            serviceSource,
+            StringComparison.Ordinal);
         Assert.Contains(
             "InternalsVisibleTo Include=\"GroupsOnTaskbar.Windows.Tests\"",
             projectSource,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Entry_shortcut_deletion_ledger_has_verified_atomic_storage()
+    {
+        var serviceSource = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "Services",
+            "EntryShortcutService.cs"));
+
+        Assert.Contains(
+            "\"entry-shortcut-deletions.json\"",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "SchemaVersion = 1",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "File.Move(temporaryPath, _path, overwrite: true)",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "VerifyDocument(temporaryPath, orderedEntryFileNames)",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "VerifyDocument(_path, orderedEntryFileNames)",
+            serviceSource,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "EntryFileNamePolicy.IsValidGroupFileName",
+            serviceSource,
             StringComparison.Ordinal);
     }
 
@@ -252,6 +295,10 @@ public sealed class EntryShortcutStaticContractTests
             StringComparison.Ordinal);
         Assert.Contains(
             @"%LOCALAPPDATA%\Programs\Taskbar Groups\GroupsOnTaskbar.App.exe",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            @"%LOCALAPPDATA%\GroupsOnTaskbar\entry-shortcut-deletions.json",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(

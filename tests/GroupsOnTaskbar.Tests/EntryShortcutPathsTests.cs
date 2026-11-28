@@ -1,4 +1,5 @@
 using GroupsOnTaskbar.App.Services;
+using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.Tests;
 
@@ -95,5 +96,13 @@ public sealed class EntryShortcutPathsTests
                 "Programs",
                 "Taskbar Groups"),
             EntryShortcutPaths.GetDefaultStartFolderPath(roamingRoot));
+    }
+
+    [Fact]
+    public void ManagerFileName_MatchesCorePolicyAlias()
+    {
+        Assert.Equal(
+            EntryFileNamePolicy.ManagerFileName,
+            EntryShortcutPaths.ManagerFileName);
     }
 }

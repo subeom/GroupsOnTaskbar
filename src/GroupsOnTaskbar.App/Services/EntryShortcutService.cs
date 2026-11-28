@@ -1,9 +1,11 @@
 using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using System.Text.Json;
 using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.Core.Activation;
 using GroupsOnTaskbar.Core.Models;
+using GroupsOnTaskbar.Core.Paths;
 
 namespace GroupsOnTaskbar.App.Services;
 
@@ -20,6 +22,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
     private readonly string? _executablePath;
     private readonly string? _iconPath;
     private readonly string? _startFolderPath;
+    private readonly EntryShortcutDeletionLedger _deletionLedger;
     private readonly EntryShortcutServiceTestHooks? _testHooks;
 
     public EntryShortcutService(
@@ -30,6 +33,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             executablePath,
             iconPath,
             startFolderPath,
+            deletionLedgerPath: null,
             testHooks: null)
     {
     }
@@ -38,6 +42,36 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         string? executablePath,
         string? iconPath,
         string? startFolderPath,
+        EntryShortcutServiceTestHooks? testHooks)
+        : this(
+            executablePath,
+            iconPath,
+            startFolderPath,
+            deletionLedgerPath: null,
+            testHooks: testHooks)
+    {
+    }
+
+    internal EntryShortcutService(
+        string? executablePath,
+        string? iconPath,
+        string? startFolderPath,
+        string? deletionLedgerPath,
+        EntryShortcutServiceTestHooks? testHooks)
+        : this(
+            executablePath,
+            iconPath,
+            startFolderPath,
+            CreateDeletionLedger(deletionLedgerPath),
+            testHooks)
+    {
+    }
+
+    private EntryShortcutService(
+        string? executablePath,
+        string? iconPath,
+        string? startFolderPath,
+        EntryShortcutDeletionLedger deletionLedger,
         EntryShortcutServiceTestHooks? testHooks)
     {
         _executablePath = NormalizeOptionalPath(
@@ -52,6 +86,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         _startFolderPath = NormalizeOptionalPath(
             startFolderPath
             ?? TryGetDefaultStartFolderPath());
+        _deletionLedger = deletionLedger;
         _testHooks = testHooks;
     }
 
@@ -60,6 +95,8 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
     public string IconPath => _iconPath ?? string.Empty;
 
     public string StartFolderPath => _startFolderPath ?? string.Empty;
+
+    internal string DeletionLedgerPath => _deletionLedger.ResultPath;
 
     public EntryShortcutSyncResult CreateOrUpdate(AppGroup group)
     {
@@ -134,10 +171,10 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
 
     public EntryShortcutSyncResult Delete(string entryFileName)
     {
-        if (!EntryShortcutPaths.IsValidFileName(entryFileName))
+        if (!EntryFileNamePolicy.IsValidGroupFileName(entryFileName))
         {
             throw new ArgumentException(
-                "The entry filename must be a valid Windows .lnk filename component.",
+                "The entry filename must be a valid group .lnk filename component.",
                 nameof(entryFileName));
         }
 
@@ -155,6 +192,12 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
 
         try
         {
+            if (Directory.Exists(outputPath))
+            {
+                throw new IOException(
+                    "The Start shortcut path is occupied by a directory.");
+            }
+
             if (!File.Exists(outputPath))
             {
                 return EntryShortcutSyncResult.Unchanged(outputPath);
@@ -188,7 +231,6 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
 
         foreach (var group in current.Groups.OrderBy(group => group.SortOrder))
         {
-            var iconPath = iconProvider?.Invoke(group) ?? _iconPath;
             if (_startFolderPath is null)
             {
                 results.Add(
@@ -199,6 +241,18 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 continue;
             }
 
+            if (EntryFileNamePolicy.IsManagerFileName(group.EntryFileName))
+            {
+                results.Add(
+                    EntryShortcutSyncResult.RepairRequired(
+                        EntryShortcutPaths.GetShortcutPath(
+                            _startFolderPath,
+                            group.EntryFileName),
+                        "The group entry filename is reserved for the Taskbar Groups Manager."));
+                continue;
+            }
+
+            var iconPath = iconProvider?.Invoke(group) ?? _iconPath;
             results.Add(
                 CreateOrUpdate(
                     EntryShortcutPaths.GetShortcutPath(
@@ -212,12 +266,66 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         var currentFileNames = current.Groups
             .Select(group => group.EntryFileName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var group in previous.Groups.OrderBy(group => group.SortOrder))
+        HashSet<string> pendingFileNames;
+        try
         {
-            if (!currentFileNames.Contains(group.EntryFileName))
+            pendingFileNames = _deletionLedger.Load();
+            pendingFileNames.ExceptWith(currentFileNames);
+            foreach (var group in previous.Groups.OrderBy(
+                group => group.SortOrder))
             {
-                results.Add(Delete(group.EntryFileName));
+                if (!currentFileNames.Contains(group.EntryFileName)
+                    && !EntryFileNamePolicy.IsValidGroupFileName(
+                        group.EntryFileName))
+                {
+                    throw new InvalidDataException(
+                        "A previous group entry filename is not a valid group .lnk name.");
+                }
+
+                if (!currentFileNames.Contains(group.EntryFileName))
+                {
+                    pendingFileNames.Add(group.EntryFileName);
+                }
             }
+
+            _deletionLedger.Save(pendingFileNames);
+        }
+        catch (Exception exception) when (
+            EntryShortcutDeletionLedger.IsPersistenceException(exception))
+        {
+            results.Add(
+                EntryShortcutSyncResult.Failed(
+                    _deletionLedger.ResultPath,
+                    exception,
+                    "Pending entry shortcut deletions could not be safely loaded or recorded."));
+            return [.. results];
+        }
+
+        foreach (var entryFileName in pendingFileNames.OrderBy(
+            fileName => fileName,
+            StringComparer.Ordinal))
+        {
+            var result = Delete(entryFileName);
+            results.Add(result);
+            if (result.Status is EntryShortcutSyncStatus.Unchanged
+                or EntryShortcutSyncStatus.Updated)
+            {
+                pendingFileNames.Remove(entryFileName);
+            }
+        }
+
+        try
+        {
+            _deletionLedger.Save(pendingFileNames);
+        }
+        catch (Exception exception) when (
+            EntryShortcutDeletionLedger.IsPersistenceException(exception))
+        {
+            results.Add(
+                EntryShortcutSyncResult.Failed(
+                    _deletionLedger.ResultPath,
+                    exception,
+                    "Completed entry shortcut deletion retries could not be recorded."));
         }
 
         return [.. results];
@@ -363,17 +471,63 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
 
             if (existed)
             {
-                rollbackPath = Path.Combine(
+                var rollbackCandidatePath = Path.Combine(
                     outputDirectory,
                     $".entry-shortcut-{Guid.NewGuid():N}.{RollbackLinkExtension}");
-                File.Copy(normalizedOutputPath, rollbackPath);
+                try
+                {
+                    File.Copy(
+                        normalizedOutputPath,
+                        rollbackCandidatePath);
+                    rollbackPath = rollbackCandidatePath;
+                }
+                catch (Exception exception)
+                {
+                    var cleanupFailure = DeleteRollbackCopy(
+                        rollbackCandidatePath);
+                    if (cleanupFailure is not null)
+                    {
+                        return CreateRollbackCleanupFailureResult(
+                            normalizedOutputPath,
+                            exception,
+                            cleanupFailure);
+                    }
+
+                    ExceptionDispatchInfo.Capture(exception).Throw();
+                    throw;
+                }
             }
 
-            File.Move(
-                temporaryPath,
-                normalizedOutputPath,
-                overwrite: true);
-            temporaryPath = null;
+            try
+            {
+                File.Move(
+                    temporaryPath,
+                    normalizedOutputPath,
+                    overwrite: true);
+                temporaryPath = null;
+            }
+            catch (Exception exception)
+            {
+                var cleanupFailure = DeleteRollbackCopy(rollbackPath);
+                if (cleanupFailure is not null)
+                {
+                    return CreateRollbackCleanupFailureResult(
+                        normalizedOutputPath,
+                        exception,
+                        cleanupFailure);
+                }
+
+                rollbackPath = null;
+                if (!IsKnownShortcutException(exception))
+                {
+                    ExceptionDispatchInfo.Capture(exception).Throw();
+                    throw;
+                }
+
+                return EntryShortcutSyncResult.Failed(
+                    normalizedOutputPath,
+                    exception);
+            }
 
             try
             {
@@ -395,6 +549,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                             rollbackFailure);
                     }
 
+                    rollbackPath = null;
                     return EntryShortcutSyncResult.RepairRequired(
                         normalizedOutputPath,
                         "The installed Start shortcut did not match the entry contract.",
@@ -415,6 +570,7 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                         rollbackFailure);
                 }
 
+                rollbackPath = null;
                 if (!IsKnownShortcutException(exception))
                 {
                     ExceptionDispatchInfo.Capture(exception).Throw();
@@ -426,7 +582,16 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                     exception);
             }
 
-            TryDeleteTemporaryFile(rollbackPath);
+            var rollbackCleanupFailure = DeleteRollbackCopy(rollbackPath);
+            if (rollbackCleanupFailure is not null)
+            {
+                return EntryShortcutSyncResult.Failed(
+                    normalizedOutputPath,
+                    rollbackCleanupFailure,
+                    "The Start shortcut was published, but its rollback copy could not be removed.");
+            }
+
+            rollbackPath = null;
             return existed
                 ? EntryShortcutSyncResult.Updated(normalizedOutputPath)
                 : EntryShortcutSyncResult.Created(normalizedOutputPath);
@@ -493,6 +658,31 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         }
     }
 
+    private Exception? DeleteRollbackCopy(string? rollbackPath)
+    {
+        if (rollbackPath is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            _testHooks?.BeforeRollbackDelete?.Invoke(rollbackPath);
+            File.Delete(rollbackPath);
+            if (File.Exists(rollbackPath) || Directory.Exists(rollbackPath))
+            {
+                throw new IOException(
+                    "The Start shortcut rollback copy still exists after deletion.");
+            }
+
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
     private static EntryShortcutSyncResult CreateRollbackFailureResult(
         string outputPath,
         Exception verificationFailure,
@@ -506,6 +696,20 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
                 rollbackFailure),
             "Start shortcut verification failed and rollback recovery failed; "
             + "the rollback copy was preserved when available.");
+    }
+
+    private static EntryShortcutSyncResult CreateRollbackCleanupFailureResult(
+        string outputPath,
+        Exception operationFailure,
+        Exception cleanupFailure)
+    {
+        return EntryShortcutSyncResult.Failed(
+            outputPath,
+            new AggregateException(
+                "Start shortcut publication and rollback cleanup failed.",
+                operationFailure,
+                cleanupFailure),
+            "The Start shortcut publication failed and its rollback copy could not be removed.");
     }
 
     private static bool IsKnownShortcutException(Exception exception)
@@ -684,6 +888,13 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
             ? null
             : Path.GetFullPath(path);
 
+    private static EntryShortcutDeletionLedger CreateDeletionLedger(
+        string? deletionLedgerPath)
+        => new(
+            NormalizeOptionalPath(
+                deletionLedgerPath
+                ?? TryGetDefaultDeletionLedgerPath()));
+
     private static string? TryGetDefaultRuntimeExecutablePath()
     {
         var root = Environment.GetFolderPath(
@@ -691,6 +902,18 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         return string.IsNullOrWhiteSpace(root)
             ? null
             : EntryShortcutPaths.GetDefaultRuntimeExecutablePath(root);
+    }
+
+    private static string? TryGetDefaultDeletionLedgerPath()
+    {
+        var root = Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData);
+        return string.IsNullOrWhiteSpace(root)
+            ? null
+            : Path.Combine(
+                root,
+                "GroupsOnTaskbar",
+                "entry-shortcut-deletions.json");
     }
 
     private static string? TryGetDefaultStartFolderPath()
@@ -708,11 +931,248 @@ public sealed class EntryShortcutService : IEntryShortcutSyncService
         string AppUserModelId);
 }
 
+internal sealed class EntryShortcutDeletionLedger
+{
+    internal const int SchemaVersion = 1;
+
+    private const string SchemaVersionProperty = "schemaVersion";
+    private const string EntryFileNamesProperty = "entryFileNames";
+
+    private readonly string? _path;
+
+    public EntryShortcutDeletionLedger(string? path)
+    {
+        _path = path;
+    }
+
+    public string ResultPath
+        => _path ?? "entry-shortcut-deletions.json";
+
+    public HashSet<string> Load()
+    {
+        if (_path is null)
+        {
+            throw new InvalidOperationException(
+                "The local application data folder is unavailable.");
+        }
+
+        if (Directory.Exists(_path))
+        {
+            throw new IOException(
+                "The entry shortcut deletion ledger path is a directory.");
+        }
+
+        if (!File.Exists(_path))
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        return ReadEntryFileNames(_path)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public void Save(IEnumerable<string> entryFileNames)
+    {
+        ArgumentNullException.ThrowIfNull(entryFileNames);
+        if (_path is null)
+        {
+            throw new InvalidOperationException(
+                "The local application data folder is unavailable.");
+        }
+
+        var validated = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var entryFileName in entryFileNames)
+        {
+            if (!EntryFileNamePolicy.IsValidGroupFileName(entryFileName))
+            {
+                throw new InvalidDataException(
+                    "The deletion ledger contains an invalid group entry filename.");
+            }
+
+            validated.Add(entryFileName);
+        }
+
+        var orderedEntryFileNames = validated
+            .OrderBy(fileName => fileName, StringComparer.Ordinal)
+            .ToArray();
+        var directory = Path.GetDirectoryName(_path)
+            ?? throw new IOException(
+                "The entry shortcut deletion ledger has no parent directory.");
+        Directory.CreateDirectory(directory);
+        var temporaryPath = Path.Combine(
+            directory,
+            $".{Path.GetFileName(_path)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            WriteDocument(temporaryPath, orderedEntryFileNames);
+            VerifyDocument(temporaryPath, orderedEntryFileNames);
+            File.Move(temporaryPath, _path, overwrite: true);
+            VerifyDocument(_path, orderedEntryFileNames);
+        }
+        finally
+        {
+            TryDeleteTemporaryFile(temporaryPath);
+        }
+    }
+
+    public static bool IsPersistenceException(Exception exception)
+        => exception is IOException
+            or UnauthorizedAccessException
+            or JsonException
+            or InvalidDataException
+            or InvalidOperationException
+            or ArgumentException
+            or NotSupportedException;
+
+    private static void WriteDocument(
+        string path,
+        IReadOnlyList<string> entryFileNames)
+    {
+        using var stream = new FileStream(
+            path,
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            bufferSize: 4096,
+            FileOptions.WriteThrough);
+        using var writer = new Utf8JsonWriter(stream);
+        writer.WriteStartObject();
+        writer.WriteNumber(SchemaVersionProperty, SchemaVersion);
+        writer.WriteStartArray(EntryFileNamesProperty);
+        foreach (var entryFileName in entryFileNames)
+        {
+            writer.WriteStringValue(entryFileName);
+        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.Flush();
+        stream.Flush(flushToDisk: true);
+    }
+
+    private static void VerifyDocument(
+        string path,
+        IReadOnlyList<string> expectedEntryFileNames)
+    {
+        var actualEntryFileNames = ReadEntryFileNames(path);
+        if (!actualEntryFileNames.SequenceEqual(
+            expectedEntryFileNames,
+            StringComparer.Ordinal))
+        {
+            throw new InvalidDataException(
+                "The entry shortcut deletion ledger verification failed.");
+        }
+    }
+
+    private static string[] ReadEntryFileNames(string path)
+    {
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read);
+        using var document = JsonDocument.Parse(stream);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException(
+                "The entry shortcut deletion ledger root must be an object.");
+        }
+
+        var schemaVersionFound = false;
+        var entryFileNamesFound = false;
+        string[]? entryFileNames = null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.NameEquals(SchemaVersionProperty))
+            {
+                if (schemaVersionFound
+                    || !property.Value.TryGetInt32(out var schemaVersion)
+                    || schemaVersion != SchemaVersion)
+                {
+                    throw new InvalidDataException(
+                        "The entry shortcut deletion ledger schema version is invalid.");
+                }
+
+                schemaVersionFound = true;
+                continue;
+            }
+
+            if (property.NameEquals(EntryFileNamesProperty))
+            {
+                if (entryFileNamesFound
+                    || property.Value.ValueKind != JsonValueKind.Array)
+                {
+                    throw new InvalidDataException(
+                        "The entry shortcut deletion ledger filenames are invalid.");
+                }
+
+                entryFileNamesFound = true;
+                entryFileNames = ReadEntryFileNameArray(property.Value);
+                continue;
+            }
+
+            throw new InvalidDataException(
+                "The entry shortcut deletion ledger contains an unsupported property.");
+        }
+
+        if (!schemaVersionFound || entryFileNames is null)
+        {
+            throw new InvalidDataException(
+                "The entry shortcut deletion ledger is missing a required property.");
+        }
+
+        return entryFileNames;
+    }
+
+    private static string[] ReadEntryFileNameArray(JsonElement array)
+    {
+        var entryFileNames = new List<string>();
+        var uniqueEntryFileNames = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var element in array.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.String
+                || element.GetString() is not { } entryFileName
+                || !EntryFileNamePolicy.IsValidGroupFileName(entryFileName)
+                || !uniqueEntryFileNames.Add(entryFileName))
+            {
+                throw new InvalidDataException(
+                    "The entry shortcut deletion ledger contains an invalid filename.");
+            }
+
+            entryFileNames.Add(entryFileName);
+        }
+
+        return [.. entryFileNames];
+    }
+
+    private static void TryDeleteTemporaryFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}
+
 internal sealed class EntryShortcutServiceTestHooks
 {
     public Action<string>? BeforeFinalVerification { get; init; }
 
     public Action<string, string>? BeforeRollbackMove { get; init; }
+
+    public Action<string>? BeforeRollbackDelete { get; init; }
 }
 
 public readonly record struct EntryShortcutInspection(
