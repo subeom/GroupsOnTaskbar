@@ -100,7 +100,7 @@ internal static class Program
             request,
             TimeSpan.FromSeconds(1),
             CancellationToken.None).GetAwaiter().GetResult();
-        if (response.Kind == ActivationResponseKind.Ack
+        if (response.Kind == ActivationResponseKind.Acknowledged
             && response.ActivationId == request.ActivationId)
         {
             return 0;

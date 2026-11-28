@@ -5,6 +5,8 @@ namespace GroupsOnTaskbar.Core.Activation;
 
 public static class BrokerIdentity
 {
+    private const ulong MaximumIdentifierAuthority = (1UL << 48) - 1;
+
     public static string ManagerPipeName(string sid)
         => $"TaskbarGroups.u.{HashSid(sid)}.manager";
 
@@ -17,12 +19,111 @@ public static class BrokerIdentity
     public static string GroupMutexName(string sid, Guid groupId)
         => $@"Local\TaskbarGroups.m.u.{HashSid(sid)}.g.{ValidateGroupId(groupId):N}";
 
-    private static string HashSid(string sid)
+    public static string ValidateSid(string sid)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sid);
 
+        var parts = sid.Split('-');
+        var valid =
+            parts.Length >= 4
+            && string.Equals(parts[0], "S", StringComparison.Ordinal)
+            && IsDecimalWithinRange(parts[1], byte.MaxValue)
+            && IsValidIdentifierAuthority(parts[2])
+            && parts.AsSpan(3).ToArray().All(
+                part => IsDecimalWithinRange(part, uint.MaxValue));
+        if (!valid)
+        {
+            throw new ArgumentException(
+                "A valid Windows SID is required.",
+                nameof(sid));
+        }
+
+        return sid;
+    }
+
+    private static string HashSid(string sid)
+    {
+        ValidateSid(sid);
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sid));
         return Convert.ToHexStringLower(hash.AsSpan(0, 4));
+    }
+
+    private static bool IsValidIdentifierAuthority(string value)
+        => value.StartsWith("0x", StringComparison.Ordinal)
+            ? IsHexadecimalWithinRange(
+                value.AsSpan(2),
+                MaximumIdentifierAuthority)
+            : IsDecimalWithinRange(value, MaximumIdentifierAuthority);
+
+    private static bool IsDecimalWithinRange(
+        ReadOnlySpan<char> value,
+        ulong maximum)
+    {
+        if (value.IsEmpty)
+        {
+            return false;
+        }
+
+        ulong result = 0;
+        foreach (var character in value)
+        {
+            if (character is < '0' or > '9')
+            {
+                return false;
+            }
+
+            var digit = (ulong)(character - '0');
+            if (result > (maximum - digit) / 10)
+            {
+                return false;
+            }
+
+            result = result * 10 + digit;
+        }
+
+        return true;
+    }
+
+    private static bool IsHexadecimalWithinRange(
+        ReadOnlySpan<char> value,
+        ulong maximum)
+    {
+        if (value.IsEmpty)
+        {
+            return false;
+        }
+
+        ulong result = 0;
+        foreach (var character in value)
+        {
+            int digit;
+            if (character is >= '0' and <= '9')
+            {
+                digit = character - '0';
+            }
+            else if (character is >= 'a' and <= 'f')
+            {
+                digit = character - 'a' + 10;
+            }
+            else if (character is >= 'A' and <= 'F')
+            {
+                digit = character - 'A' + 10;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (result > (maximum - (uint)digit) / 16)
+            {
+                return false;
+            }
+
+            result = result * 16 + (uint)digit;
+        }
+
+        return true;
     }
 
     private static Guid ValidateGroupId(Guid groupId)

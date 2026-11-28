@@ -146,7 +146,7 @@ public partial class App : Application
         {
             await ToggleLauncherAsync();
             completion.TrySetResult(
-                ActivationResponse.Ack(request.ActivationId));
+                ActivationResponse.Acknowledged(request.ActivationId));
         }
         catch (Exception exception)
         {

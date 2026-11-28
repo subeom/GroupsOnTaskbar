@@ -11,6 +11,10 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
 {
     public const int MaxFramePayloadBytes = 32 * 1024;
 
+    private static readonly TimeSpan ConnectionLifetime =
+        TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan TrailingDataProbeTimeout =
+        TimeSpan.FromMilliseconds(10);
     private static readonly TimeSpan MaximumFutureSkew =
         TimeSpan.FromMinutes(5);
 
@@ -26,13 +30,11 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
 
     public NamedPipeActivationBroker(string sid, Guid? groupId)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sid);
-
-        _sid = sid;
+        _sid = BrokerIdentity.ValidateSid(sid);
         _groupId = groupId;
         _pipeName = groupId is null
-            ? BrokerIdentity.ManagerPipeName(sid)
-            : BrokerIdentity.GroupPipeName(sid, groupId.Value);
+            ? BrokerIdentity.ManagerPipeName(_sid)
+            : BrokerIdentity.GroupPipeName(_sid, groupId.Value);
     }
 
     public event Func<ActivationRequest, Task<ActivationResponse>>? RequestReceived;
@@ -157,29 +159,38 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
                 break;
             }
 
-            var connectTimeout = attempt == 0
-                ? Max(
-                    TimeSpan.FromMilliseconds(25),
-                    TimeSpan.FromTicks(remaining.Ticks / 2))
+            var attemptTimeout = attempt == 0
+                ? TimeSpan.FromTicks(remaining.Ticks / 2)
                 : remaining;
-            if (connectTimeout > remaining)
+            if (attemptTimeout <= TimeSpan.Zero)
             {
-                connectTimeout = remaining;
+                break;
             }
 
+            using var attemptCancellation =
+                CancellationTokenSource.CreateLinkedTokenSource(
+                    totalTimeout.Token);
+            attemptCancellation.CancelAfter(attemptTimeout);
             try
             {
                 return await SendAttemptAsync(
                     pipeName,
                     request.ActivationId,
                     requestFrame,
-                    connectTimeout,
-                    totalTimeout.Token).ConfigureAwait(false);
+                    attemptCancellation.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
-                when (!cancellationToken.IsCancellationRequested)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+                when (totalTimeout.IsCancellationRequested)
             {
                 break;
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (TimeoutException)
             {
@@ -217,14 +228,21 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
                 {
                     await server.WaitForConnectionAsync(
                         cancellationToken).ConfigureAwait(false);
+                    using var connectionCancellation =
+                        CancellationTokenSource.CreateLinkedTokenSource(
+                            cancellationToken);
+                    connectionCancellation.CancelAfter(ConnectionLifetime);
                     await ProcessConnectionAsync(
                         server,
-                        cancellationToken).ConfigureAwait(false);
+                        connectionCancellation.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                     when (cancellationToken.IsCancellationRequested)
                 {
                     break;
+                }
+                catch (OperationCanceledException)
+                {
                 }
                 catch (IOException)
                 {
@@ -442,7 +460,6 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
         string pipeName,
         Guid activationId,
         byte[] requestFrame,
-        TimeSpan connectTimeout,
         CancellationToken cancellationToken)
     {
         await using var client = new NamedPipeClientStream(
@@ -450,13 +467,7 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
             pipeName,
             PipeDirection.InOut,
             PipeOptions.Asynchronous);
-        var timeoutMilliseconds = Math.Max(
-            1,
-            (int)Math.Min(
-                connectTimeout.TotalMilliseconds,
-                int.MaxValue));
         await client.ConnectAsync(
-            timeoutMilliseconds,
             cancellationToken).ConfigureAwait(false);
         await client.WriteAsync(
             requestFrame,
@@ -518,9 +529,10 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
                             "The activation frame contains data after its newline.");
                     }
 
-                    return new FrameReadResult(
+                    return await CompleteFrameAsync(
+                        stream,
                         payload.AsSpan(0, payloadLength).ToArray(),
-                        null);
+                        cancellationToken).ConfigureAwait(false);
                 }
 
                 if (payloadLength == payload.Length)
@@ -532,6 +544,35 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
 
                 payload[payloadLength++] = value;
             }
+        }
+    }
+
+    private static async Task<FrameReadResult> CompleteFrameAsync(
+        PipeStream stream,
+        byte[] payload,
+        CancellationToken cancellationToken)
+    {
+        using var probeCancellation =
+            CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken);
+        probeCancellation.CancelAfter(TrailingDataProbeTimeout);
+
+        try
+        {
+            var extra = new byte[1];
+            var read = await stream.ReadAsync(
+                extra.AsMemory(),
+                probeCancellation.Token).ConfigureAwait(false);
+            return read == 0
+                ? new FrameReadResult(payload, null)
+                : new FrameReadResult(
+                    [],
+                    "The activation frame contains data after its newline.");
+        }
+        catch (OperationCanceledException)
+            when (!cancellationToken.IsCancellationRequested)
+        {
+            return new FrameReadResult(payload, null);
         }
     }
 
@@ -565,9 +606,6 @@ public sealed class NamedPipeActivationBroker : IAsyncDisposable
         frame[^1] = (byte)'\n';
         return frame;
     }
-
-    private static TimeSpan Max(TimeSpan left, TimeSpan right)
-        => left >= right ? left : right;
 
     private readonly record struct FrameReadResult(
         byte[] Payload,

@@ -67,6 +67,27 @@ public sealed class BrokerIdentityTests
     [InlineData("")]
     [InlineData(" ")]
     [InlineData("\t")]
+    [InlineData("not-a-sid")]
+    [InlineData("s-1-5-21-1234")]
+    [InlineData("S")]
+    [InlineData("S-1")]
+    [InlineData("S-1-5")]
+    [InlineData("S--5-21-1234")]
+    [InlineData("S-256-5-21-1234")]
+    [InlineData("S--1-5-21-1234")]
+    [InlineData("S-1--21-1234")]
+    [InlineData("S-1-281474976710656-21-1234")]
+    [InlineData("S-1-0x1000000000000-21-1234")]
+    [InlineData("S-1-0X5-21-1234")]
+    [InlineData("S-1-0x-21-1234")]
+    [InlineData("S-1-0xGG-21-1234")]
+    [InlineData("S-1-5-4294967296")]
+    [InlineData("S-1-5--1234")]
+    [InlineData("S-1-5-21-1234-")]
+    [InlineData("S-1-5-21-1234-extra")]
+    [InlineData(" S-1-5-21-1234")]
+    [InlineData("S-1-5-21-1234 ")]
+    [InlineData("S-1-5-21-12\t34")]
     public void Invalid_SID_is_rejected(string? sid)
     {
         Assert.ThrowsAny<ArgumentException>(
@@ -77,6 +98,17 @@ public sealed class BrokerIdentityTests
             () => BrokerIdentity.GroupPipeName(sid!, GroupId));
         Assert.ThrowsAny<ArgumentException>(
             () => BrokerIdentity.GroupMutexName(sid!, GroupId));
+    }
+
+    [Theory]
+    [InlineData("S-0-0-0")]
+    [InlineData("S-255-281474976710655-4294967295")]
+    [InlineData("S-1-0xFFFFFFFFFFFF-4294967295")]
+    [InlineData("S-1-0x00aF-0")]
+    public void Valid_SID_grammar_is_accepted(string sid)
+    {
+        Assert.Equal(sid, BrokerIdentity.ValidateSid(sid));
+        Assert.StartsWith("TaskbarGroups.u.", BrokerIdentity.ManagerPipeName(sid));
     }
 
     [Fact]

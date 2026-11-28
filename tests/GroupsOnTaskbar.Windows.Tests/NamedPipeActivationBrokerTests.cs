@@ -31,7 +31,8 @@ public sealed class NamedPipeActivationBrokerTests
         server.RequestReceived += request =>
         {
             received.TrySetResult(request);
-            return Task.FromResult(ActivationResponse.Ack(request.ActivationId));
+            return Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
         };
         await server.StartAsync(CancellationToken.None);
 
@@ -42,7 +43,7 @@ public sealed class NamedPipeActivationBrokerTests
             TimeSpan.FromSeconds(1),
             CancellationToken.None);
 
-        Assert.Equal(ActivationResponseKind.Ack, response.Kind);
+        Assert.Equal(ActivationResponseKind.Acknowledged, response.Kind);
         Assert.Equal(request.ActivationId, response.ActivationId);
         Assert.Equal(
             request.GroupId,
@@ -64,7 +65,8 @@ public sealed class NamedPipeActivationBrokerTests
         server.RequestReceived += request =>
         {
             dispatched = true;
-            return Task.FromResult(ActivationResponse.Ack(request.ActivationId));
+            return Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
         };
         await server.StartAsync(CancellationToken.None);
 
@@ -87,7 +89,8 @@ public sealed class NamedPipeActivationBrokerTests
         server.RequestReceived += request =>
         {
             dispatched = true;
-            return Task.FromResult(ActivationResponse.Ack(request.ActivationId));
+            return Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
         };
         await server.StartAsync(CancellationToken.None);
 
@@ -110,7 +113,8 @@ public sealed class NamedPipeActivationBrokerTests
             WindowsTestFixtures.Sid,
             WindowsTestFixtures.GroupId);
         server.RequestReceived += request =>
-            Task.FromResult(ActivationResponse.Ack(request.ActivationId));
+            Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
         await server.StartAsync(CancellationToken.None);
 
         var malformed = await SendRawAsync("{not-json}\n");
@@ -132,7 +136,8 @@ public sealed class NamedPipeActivationBrokerTests
         server.RequestReceived += request =>
         {
             dispatched = true;
-            return Task.FromResult(ActivationResponse.Ack(request.ActivationId));
+            return Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
         };
         await server.StartAsync(CancellationToken.None);
 
@@ -141,6 +146,159 @@ public sealed class NamedPipeActivationBrokerTests
 
         Assert.Equal(ActivationResponseKind.Rejected, response.Kind);
         Assert.False(dispatched);
+    }
+
+    [Fact]
+    public async Task Trailing_data_written_in_a_later_chunk_is_rejected()
+    {
+        var dispatched = false;
+        await using var server = new NamedPipeActivationBroker(
+            WindowsTestFixtures.Sid,
+            WindowsTestFixtures.GroupId);
+        server.RequestReceived += request =>
+        {
+            dispatched = true;
+            return Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
+        };
+        await server.StartAsync(CancellationToken.None);
+
+        var pipeName = BrokerIdentity.GroupPipeName(
+            WindowsTestFixtures.Sid,
+            WindowsTestFixtures.GroupId);
+        await using var client = CreateRawClient(pipeName);
+        await client.ConnectAsync(
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+        var frame = JsonSerializer.Serialize(
+            CreateRequest(WindowsTestFixtures.GroupId));
+        await client.WriteAsync(Encoding.UTF8.GetBytes(frame + '\n'));
+        await client.FlushAsync();
+        await Task.Delay(TimeSpan.FromMilliseconds(2));
+        await client.WriteAsync(Encoding.UTF8.GetBytes("\n"));
+        await client.FlushAsync();
+
+        var response = await ReadResponseAsync(client);
+
+        Assert.Equal(ActivationResponseKind.Rejected, response.Kind);
+        Assert.False(dispatched);
+    }
+
+    [Fact]
+    public async Task Send_retries_after_an_unresponsive_connection()
+    {
+        var groupId = Guid.NewGuid();
+        var pipeName = BrokerIdentity.GroupPipeName(
+            WindowsTestFixtures.Sid,
+            groupId);
+        var acceptedConnections = 0;
+        var firstAccepted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stalledConnectionCancellation =
+            new CancellationTokenSource();
+
+        await using var firstServer = CreateRawServer(pipeName);
+        var stalledTask = StallConnectionAsync(
+            firstServer,
+            firstAccepted,
+            () => Interlocked.Increment(ref acceptedConnections),
+            stalledConnectionCancellation.Token);
+        var request = CreateRequest(groupId);
+        var stopwatch = Stopwatch.StartNew();
+        var sendTask = NamedPipeActivationBroker.SendAsync(
+            WindowsTestFixtures.Sid,
+            request,
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+
+        try
+        {
+            await firstAccepted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            await using var secondServer = CreateRawServer(pipeName);
+            var acknowledgedTask = AcknowledgeConnectionAsync(
+                secondServer,
+                () => Interlocked.Increment(ref acceptedConnections),
+                CancellationToken.None);
+
+            var response = await sendTask;
+            stopwatch.Stop();
+            await acknowledgedTask;
+
+            Assert.Equal(
+                ActivationResponseKind.Acknowledged,
+                response.Kind);
+            Assert.Equal(request.ActivationId, response.ActivationId);
+            Assert.Equal(2, acceptedConnections);
+            Assert.True(
+                stopwatch.Elapsed <= TimeSpan.FromMilliseconds(1200),
+                $"The send took {stopwatch.Elapsed}.");
+        }
+        finally
+        {
+            stalledConnectionCancellation.Cancel();
+            try
+            {
+                await stalledTask;
+            }
+            catch (OperationCanceledException)
+                when (stalledConnectionCancellation.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Stalled_connection_does_not_block_the_next_activation()
+    {
+        var dispatchCount = 0;
+        await using var server = new NamedPipeActivationBroker(
+            WindowsTestFixtures.Sid,
+            WindowsTestFixtures.GroupId);
+        server.RequestReceived += request =>
+        {
+            Interlocked.Increment(ref dispatchCount);
+            return Task.FromResult(
+                ActivationResponse.Acknowledged(request.ActivationId));
+        };
+        await server.StartAsync(CancellationToken.None);
+
+        var pipeName = BrokerIdentity.GroupPipeName(
+            WindowsTestFixtures.Sid,
+            WindowsTestFixtures.GroupId);
+        await using var stalledClient = CreateRawClient(pipeName);
+        await stalledClient.ConnectAsync(
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+        var stalledRequest = JsonSerializer.Serialize(
+            CreateRequest(WindowsTestFixtures.GroupId));
+        await stalledClient.WriteAsync(Encoding.UTF8.GetBytes(stalledRequest));
+        await stalledClient.FlushAsync();
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+
+        var request = CreateRequest(WindowsTestFixtures.GroupId);
+        var stopwatch = Stopwatch.StartNew();
+        var response = await NamedPipeActivationBroker.SendAsync(
+            WindowsTestFixtures.Sid,
+            request,
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+        stopwatch.Stop();
+
+        Assert.Equal(ActivationResponseKind.Acknowledged, response.Kind);
+        Assert.Equal(request.ActivationId, response.ActivationId);
+        Assert.Equal(1, dispatchCount);
+        Assert.True(
+            stopwatch.Elapsed <= TimeSpan.FromMilliseconds(1200),
+            $"The send took {stopwatch.Elapsed}.");
+    }
+
+    [Fact]
+    public void Broker_constructor_rejects_a_malformed_SID()
+    {
+        Assert.Throws<ArgumentException>(
+            () => new NamedPipeActivationBroker(
+                "not-a-sid",
+                WindowsTestFixtures.GroupId));
     }
 
     [Fact]
@@ -223,26 +381,85 @@ public sealed class NamedPipeActivationBrokerTests
 
     private static async Task<ActivationResponse> SendRawAsync(string frame)
     {
-        await using var client = new NamedPipeClientStream(
-            ".",
-            BrokerIdentity.GroupPipeName(
-                WindowsTestFixtures.Sid,
-                WindowsTestFixtures.GroupId),
-            PipeDirection.InOut,
-            PipeOptions.Asynchronous);
+        var pipeName = BrokerIdentity.GroupPipeName(
+            WindowsTestFixtures.Sid,
+            WindowsTestFixtures.GroupId);
+        await using var client = CreateRawClient(pipeName);
         await client.ConnectAsync(TimeSpan.FromSeconds(1), CancellationToken.None);
         await client.WriteAsync(Encoding.UTF8.GetBytes(frame));
         await client.FlushAsync();
 
+        return await ReadResponseAsync(client);
+    }
+
+    private static NamedPipeClientStream CreateRawClient(string pipeName)
+        => new(
+            ".",
+            pipeName,
+            PipeDirection.InOut,
+            PipeOptions.Asynchronous);
+
+    private static NamedPipeServerStream CreateRawServer(string pipeName)
+        => new(
+            pipeName,
+            PipeDirection.InOut,
+            maxNumberOfServerInstances: 2,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
+
+    private static async Task<ActivationResponse> ReadResponseAsync(
+        NamedPipeClientStream client)
+    {
+        var responseLine = await ReadLineAsync(client);
+        return JsonSerializer.Deserialize<ActivationResponse>(
+            responseLine,
+            JsonOptions)
+            ?? throw new InvalidOperationException(
+                "The broker returned an empty response.");
+    }
+
+    private static async Task<string> ReadLineAsync(PipeStream stream)
+    {
         using var reader = new StreamReader(
-            client,
+            stream,
             Encoding.UTF8,
             detectEncodingFromByteOrderMarks: false,
             leaveOpen: true);
-        var responseLine = await reader.ReadLineAsync()
+        return await reader.ReadLineAsync()
             .WaitAsync(TimeSpan.FromSeconds(2))
             ?? throw new InvalidOperationException("The broker returned no frame.");
-        return JsonSerializer.Deserialize<ActivationResponse>(responseLine, JsonOptions)
-            ?? throw new InvalidOperationException("The broker returned an empty response.");
+    }
+
+    private static async Task StallConnectionAsync(
+        NamedPipeServerStream server,
+        TaskCompletionSource firstAccepted,
+        Action accepted,
+        CancellationToken cancellationToken)
+    {
+        await server.WaitForConnectionAsync(cancellationToken);
+        accepted();
+        firstAccepted.TrySetResult();
+        await ReadLineAsync(server);
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+    }
+
+    private static async Task AcknowledgeConnectionAsync(
+        NamedPipeServerStream server,
+        Action accepted,
+        CancellationToken cancellationToken)
+    {
+        await server.WaitForConnectionAsync(cancellationToken);
+        accepted();
+        var requestLine = await ReadLineAsync(server);
+        var request = JsonSerializer.Deserialize<ActivationRequest>(
+            requestLine,
+            JsonOptions)
+            ?? throw new InvalidOperationException(
+                "The client sent an empty request.");
+        var response = ActivationResponse.Acknowledged(request.ActivationId);
+        await server.WriteAsync(
+            Encoding.UTF8.GetBytes(JsonSerializer.Serialize(response) + '\n'),
+            cancellationToken);
+        await server.FlushAsync(cancellationToken);
     }
 }

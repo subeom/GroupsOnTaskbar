@@ -77,7 +77,7 @@ public static class AppRuntimeContext
 
                 PendingActivations.Enqueue(request);
                 return Task.FromResult(
-                    ActivationResponse.Ack(request.ActivationId));
+                    ActivationResponse.Acknowledged(request.ActivationId));
             }
         }
 
