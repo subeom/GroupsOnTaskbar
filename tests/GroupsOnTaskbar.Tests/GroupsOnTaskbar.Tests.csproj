@@ -21,6 +21,10 @@
              Link="EntryShortcutPaths.cs" />
     <Compile Include="..\..\src\GroupsOnTaskbar.App\Services\EntryShortcutSyncResult.cs"
              Link="EntryShortcutSyncResult.cs" />
+    <Compile Include="..\..\src\GroupsOnTaskbar.App\Services\GroupIconService.cs"
+             Link="GroupIconService.cs" />
+    <Compile Include="..\..\src\GroupsOnTaskbar.App\Services\IconImageWriter.cs"
+             Link="IconImageWriter.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\GroupsOnTaskbar.Core\GroupsOnTaskbar.Core.csproj" />
