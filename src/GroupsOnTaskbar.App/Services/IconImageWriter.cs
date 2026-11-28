@@ -517,6 +517,24 @@ public static class IconImageWriter
             return false;
         }
 
+        var compressed = idat.ToArray();
+        if (compressed.Length < 6)
+        {
+            return false;
+        }
+
+        var cmf = compressed[0];
+        var flg = compressed[1];
+        if ((cmf & 0x0f) != 8
+            || (cmf >> 4) > 7
+            || (((cmf << 8) | flg) % 31) != 0
+            || (flg & 0x20) != 0)
+        {
+            return false;
+        }
+
+        var storedAdler = BinaryPrimitives.ReadUInt32BigEndian(
+            compressed.AsSpan(compressed.Length - 4));
         var rowLength = checked(1L + (checked((long)expectedWidth) * 4));
         var expectedLength = checked(rowLength * expectedHeight);
         if (expectedLength >= int.MaxValue)
@@ -527,9 +545,11 @@ public static class IconImageWriter
         var scanlines = new byte[checked((int)expectedLength + 1)];
         try
         {
-            idat.Position = 0;
+            using var compressedInput = new MemoryStream(
+                compressed,
+                writable: false);
             using var zlib = new ZLibStream(
-                idat,
+                compressedInput,
                 CompressionMode.Decompress,
                 leaveOpen: true);
             var actualLength = 0;
@@ -553,6 +573,12 @@ public static class IconImageWriter
             }
         }
         catch (InvalidDataException)
+        {
+            return false;
+        }
+
+        if (storedAdler != Adler32(
+                scanlines.AsSpan(0, checked((int)expectedLength))))
         {
             return false;
         }
@@ -581,6 +607,20 @@ public static class IconImageWriter
         }
 
         return (type[2] & 0x20) == 0;
+    }
+
+    private static uint Adler32(ReadOnlySpan<byte> data)
+    {
+        const uint modulus = 65521;
+        var a = 1u;
+        var b = 0u;
+        foreach (var value in data)
+        {
+            a = (a + value) % modulus;
+            b = (b + a) % modulus;
+        }
+
+        return (b << 16) | a;
     }
 
     public static byte[] ResizeRgba(
