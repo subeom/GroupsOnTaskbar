@@ -7,7 +7,10 @@ namespace GroupsOnTaskbar.App.Windows;
 public static class ManagerWindowStateTransition
 {
     public const string ConfigurationConflictMessage =
-        "Configuration changed elsewhere. Save your pending changes, close, and reopen the Manager.";
+        "Configuration changed elsewhere. Finish or cancel pending changes, then close/reopen the Manager.";
+
+    public const string PendingChangesTransitionMessage =
+        "The configuration is available again, but pending Manager changes are preserved. Finish or cancel them, then close/reopen the Manager.";
 
     public static bool ShouldRebuildManagerViewModel(
         ManagerState previousState,
@@ -48,14 +51,9 @@ public static class ManagerWindowStateTransition
         ArgumentNullException.ThrowIfNull(currentConfig);
         ArgumentNullException.ThrowIfNull(committedSnapshot);
 
-        if (!IsUsableIncomingState(incomingState)
-            || isInteractionLocked)
-        {
-            return false;
-        }
-
         if (hasPendingChanges
-            && !currentConfig.Equals(committedSnapshot))
+            || !IsUsableIncomingState(incomingState)
+            || isInteractionLocked)
         {
             return false;
         }
@@ -66,7 +64,6 @@ public static class ManagerWindowStateTransition
         }
 
         return IsNormalState(previousState)
-            && !hasPendingChanges
             && !currentConfig.Equals(committedSnapshot);
     }
 
@@ -99,11 +96,57 @@ public static class ManagerWindowStateTransition
         ArgumentNullException.ThrowIfNull(committedSnapshot);
 
         return (IsNormalState(previousState)
-                || previousState is ManagerState.RuntimeUnavailable)
+                || IsUnavailableState(previousState))
             && IsUsableIncomingState(incomingState)
             && hasPendingChanges
             && !isInteractionLocked
             && !currentConfig.Equals(committedSnapshot);
+    }
+
+    public static string? GetBlockedTransitionMessage(
+        ManagerState previousState,
+        ConfigurationLoadState? incomingState,
+        LauncherConfiguration currentConfig,
+        ManagerViewModel existingViewModel)
+    {
+        ArgumentNullException.ThrowIfNull(existingViewModel);
+
+        return GetBlockedTransitionMessage(
+            previousState,
+            incomingState,
+            currentConfig,
+            existingViewModel.CommittedSnapshot,
+            existingViewModel.HasPendingChanges,
+            existingViewModel.IsInteractionLocked);
+    }
+
+    public static string? GetBlockedTransitionMessage(
+        ManagerState previousState,
+        ConfigurationLoadState? incomingState,
+        LauncherConfiguration currentConfig,
+        LauncherConfiguration committedSnapshot,
+        bool hasPendingChanges,
+        bool isInteractionLocked)
+    {
+        ArgumentNullException.ThrowIfNull(currentConfig);
+        ArgumentNullException.ThrowIfNull(committedSnapshot);
+
+        if (ShouldReportConfigurationConflict(
+                previousState,
+                incomingState,
+                currentConfig,
+                committedSnapshot,
+                hasPendingChanges,
+                isInteractionLocked))
+        {
+            return ConfigurationConflictMessage;
+        }
+
+        return IsUnavailableState(previousState)
+            && IsUsableIncomingState(incomingState)
+            && hasPendingChanges
+                ? PendingChangesTransitionMessage
+                : null;
     }
 
     private static bool IsNormalState(ManagerState state)

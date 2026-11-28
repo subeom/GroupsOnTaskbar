@@ -674,6 +674,60 @@ public sealed class ManagerViewModelShortcutSyncTests
     }
 
     [Fact]
+    public async Task SaveCommand_ReloadsPresentationWhileApplyLockIsActive()
+    {
+        var shortcutId = Guid.NewGuid();
+        var targetPath = @"C:\Apps\Original.exe";
+        var previous = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(
+                    Guid.NewGuid(),
+                    "Original",
+                    0,
+                    [
+                        new AppShortcut(
+                            shortcutId,
+                            "Original app",
+                            targetPath,
+                            0)
+                    ])
+            ]);
+        var store = new RecordingGroupStore(previous);
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(previous, store, _ => true),
+            entryShortcutSyncService: null,
+            previousConfiguration: previous,
+            targetExists: _ => true);
+        viewModel.GroupNameInput = "Committed";
+        Assert.True(viewModel.ApplyGroupName().Success);
+        viewModel.ShortcutDisplayNameInput = "Committed app";
+        Assert.True(viewModel.ApplyShortcutName().Success);
+        viewModel.IsApplyingSavedConfiguration = true;
+        Assert.False(viewModel.CanSelectItems);
+
+        var result = await viewModel.SaveCommandAsync();
+
+        Assert.True(result.Success);
+        Assert.True(viewModel.IsApplyingSavedConfiguration);
+        Assert.False(viewModel.CanSelectItems);
+        Assert.False(viewModel.HasPendingChanges);
+        Assert.Equal("Committed", viewModel.GroupNameInput);
+        Assert.Equal("Committed", viewModel.SelectedGroup?.Name);
+        Assert.Equal(
+            "Committed app",
+            viewModel.ShortcutDisplayNameInput);
+        Assert.Equal(targetPath, viewModel.SelectedShortcutTargetPath);
+        Assert.Equal(
+            viewModel.CommittedSnapshot,
+            viewModel.LastSavedConfiguration);
+        Assert.DoesNotContain(
+            "Settings are saving",
+            viewModel.ErrorMessage ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task CanPreviewFan_RequiresPersistedConfiguration()
     {
         var previous = new LauncherConfiguration(

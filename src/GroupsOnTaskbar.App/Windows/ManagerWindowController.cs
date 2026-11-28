@@ -18,7 +18,8 @@ public sealed class ManagerWindowController
     private readonly Func<EntryShortcutSyncResult[]> _getStartupEntryRepairResults;
     private readonly Action _clearStartupEntryRepairResults;
     private readonly Func<LauncherConfiguration, Task> _applySavedConfigurationAsync;
-    private readonly Func<Guid, Task<ManagerCommandResult>> _previewFanAsync;
+    private readonly Func<Guid, LauncherConfiguration, Task<ManagerCommandResult>>
+        _previewFanAsync;
     private readonly IAppLogger? _logger;
     private ManagerWindow? _managerWindow;
 
@@ -30,7 +31,8 @@ public sealed class ManagerWindowController
         Func<EntryShortcutSyncResult[]> getStartupEntryRepairResults,
         Action clearStartupEntryRepairResults,
         Func<LauncherConfiguration, Task> applySavedConfigurationAsync,
-        Func<Guid, Task<ManagerCommandResult>> previewFanAsync,
+        Func<Guid, LauncherConfiguration, Task<ManagerCommandResult>>
+            previewFanAsync,
         IAppLogger? logger = null)
     {
         _launcherWindowController = launcherWindowController
@@ -102,15 +104,15 @@ public sealed class ManagerWindowController
                         runtimeUnavailableMessage;
                     if (effectiveRuntimeUnavailableMessage is null
                         && ManagerWindowStateTransition
-                            .ShouldReportConfigurationConflict(
+                            .GetBlockedTransitionMessage(
                                 existingWindow.ViewModel.State,
                                 startupLoadState,
                                 currentConfiguration,
-                                existingWindow.ViewModel))
+                                existingWindow.ViewModel)
+                            is string blockedTransitionMessage)
                     {
                         effectiveRuntimeUnavailableMessage =
-                            ManagerWindowStateTransition
-                                .ConfigurationConflictMessage;
+                            blockedTransitionMessage;
                     }
 
                     SetManagerState(

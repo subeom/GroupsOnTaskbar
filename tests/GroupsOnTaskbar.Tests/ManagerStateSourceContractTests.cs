@@ -56,11 +56,11 @@ public sealed class ManagerStateSourceContractTests
                 "existingWindow.Activate();",
                 StringComparison.Ordinal));
         Assert.Contains(
-            "ShouldReportConfigurationConflict(",
+            "GetBlockedTransitionMessage(",
             existingWindowBranch,
             StringComparison.Ordinal);
         Assert.Contains(
-            "ConfigurationConflictMessage",
+            "blockedTransitionMessage",
             existingWindowBranch,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -185,7 +185,11 @@ public sealed class ManagerStateSourceContractTests
             "_mainWindow.AppWindow.Hide();");
 
         Assert.Contains(
-            "Func<Guid, Task<ManagerCommandResult>> previewFanAsync,",
+            "Func<Guid, LauncherConfiguration, Task<ManagerCommandResult>>",
+            constructor,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "previewFanAsync,",
             constructor,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -199,6 +203,14 @@ public sealed class ManagerStateSourceContractTests
         Assert.Contains(
             "PreviewGroupFanAsync,",
             managerConstruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "ViewModel.CommittedSnapshot",
+            File.ReadAllText(
+                RepositoryPathLocator.Get(
+                    "src",
+                    "GroupsOnTaskbar.App",
+                    "ManagerWindow.xaml.cs")),
             StringComparison.Ordinal);
     }
 
@@ -217,6 +229,33 @@ public sealed class ManagerStateSourceContractTests
 
         Assert.Contains(
             "groupId == Guid.Empty",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "LauncherConfiguration committedSnapshot",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "await _configurationLoadGate.WaitAsync();",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "currentConfiguration = await _groupStore.LoadAsync();",
+            preview,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "ManagerPreviewConfigurationGuard.Compare(",
+            preview,
+            StringComparison.Ordinal);
+        var compare = preview.IndexOf(
+            "ManagerPreviewConfigurationGuard.Compare(",
+            StringComparison.Ordinal);
+        var processStart = preview.IndexOf(
+            "Process.Start(startInfo)",
+            StringComparison.Ordinal);
+        Assert.True(compare >= 0 && processStart > compare);
+        Assert.Contains(
+            "if (!previewValidation.Success)",
             preview,
             StringComparison.Ordinal);
         Assert.Contains(

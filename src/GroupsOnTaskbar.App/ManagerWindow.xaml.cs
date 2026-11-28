@@ -42,7 +42,7 @@ public sealed partial class ManagerWindow : Window
 
     public Func<ManagerSavedEventArgs, Task>? SaveCompletedAsync { get; set; }
 
-    public Func<Guid, Task<ManagerCommandResult>>?
+    public Func<Guid, LauncherConfiguration, Task<ManagerCommandResult>>?
         PreviewFanHandlerAsync
     { get; set; }
 
@@ -457,7 +457,9 @@ public sealed partial class ManagerWindow : Window
 
         try
         {
-            return await PreviewFanHandlerAsync(group.Id);
+            return await PreviewFanHandlerAsync(
+                group.Id,
+                ViewModel.CommittedSnapshot);
         }
         catch (Exception exception)
         {

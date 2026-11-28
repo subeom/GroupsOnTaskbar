@@ -184,13 +184,20 @@ public sealed class ManagerUiContractTests
             "if (!ViewModel.CanPreviewFan)",
             StringComparison.Ordinal);
         var handler = previewMethod.IndexOf(
-            "await PreviewFanHandlerAsync(group.Id)",
+            "PreviewFanHandlerAsync(",
+            StringComparison.Ordinal);
+        var committedSnapshot = previewMethod.IndexOf(
+            "ViewModel.CommittedSnapshot",
+            handler,
             StringComparison.Ordinal);
         Assert.Contains(
             "Save changes before previewing the fan.",
             previewMethod,
             StringComparison.Ordinal);
-        Assert.True(guard >= 0 && handler > guard);
+        Assert.True(
+            guard >= 0
+            && handler > guard
+            && committedSnapshot > handler);
     }
 
     [Fact]
@@ -220,6 +227,18 @@ public sealed class ManagerUiContractTests
         Assert.True(save > lockStart);
         Assert.True(apply > save);
         Assert.True(unlock > apply);
+        Assert.Equal(
+            -1,
+            method.IndexOf(
+                "ViewModel.IsApplyingSavedConfiguration = true;",
+                lockStart + 1,
+                StringComparison.Ordinal));
+        Assert.Equal(
+            -1,
+            method.IndexOf(
+                "ViewModel.IsApplyingSavedConfiguration = false;",
+                unlock + 1,
+                StringComparison.Ordinal));
     }
 
     private static string GetMethodSource(string source, string signature)

@@ -368,12 +368,50 @@ public partial class App : Application
     }
 
     private async Task<ManagerCommandResult> PreviewGroupFanAsync(
-        Guid groupId)
+        Guid groupId,
+        LauncherConfiguration committedSnapshot)
     {
+        ArgumentNullException.ThrowIfNull(committedSnapshot);
         if (groupId == Guid.Empty)
         {
             return ManagerCommandResult.Failed(
                 "A valid group is required to preview its fan.");
+        }
+
+        LauncherConfiguration currentConfiguration;
+        try
+        {
+            await _configurationLoadGate.WaitAsync();
+            try
+            {
+                if (_groupStore is null)
+                {
+                    return ManagerCommandResult.Failed(
+                        "The group fan preview could not access the saved configuration.");
+                }
+
+                currentConfiguration = await _groupStore.LoadAsync();
+            }
+            finally
+            {
+                _configurationLoadGate.Release();
+            }
+        }
+        catch (Exception exception)
+        {
+            return ManagerCommandResult.Failed(
+                "The saved configuration could not be inspected before previewing the fan. Close/reopen the Manager and try again.",
+                exception);
+        }
+
+        var previewValidation =
+            ManagerPreviewConfigurationGuard.Compare(
+                groupId,
+                currentConfiguration,
+                committedSnapshot);
+        if (!previewValidation.Success)
+        {
+            return previewValidation;
         }
 
         var executablePath = Environment.ProcessPath;

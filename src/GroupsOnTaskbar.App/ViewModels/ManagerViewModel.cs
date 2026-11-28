@@ -128,6 +128,7 @@ public sealed class ManagerViewModel : ObservableObject
     private long _latestErrorVersion;
     private bool _isSaving;
     private bool _isApplyingSavedConfiguration;
+    private bool _isReloadingPresentation;
     private bool _hasCommittedSave;
 
     public ManagerViewModel(SettingsSession session)
@@ -899,6 +900,7 @@ public sealed class ManagerViewModel : ObservableObject
         Guid? preferredGroupId = null,
         Guid? preferredShortcutId = null)
     {
+        using var _ = new Reloading(this);
         var snapshot = _session.Snapshot;
         RaiseCommittedStateChanged();
 
@@ -922,6 +924,7 @@ public sealed class ManagerViewModel : ObservableObject
         ManagerGroupItemViewModel? group,
         Guid? preferredShortcutId)
     {
+        using var _ = new Reloading(this);
         if (_selectedGroup is not null)
         {
             _selectedGroup.SetSelected(false);
@@ -932,7 +935,7 @@ public sealed class ManagerViewModel : ObservableObject
             group,
             nameof(SelectedGroup));
         group?.SetSelected(true);
-        GroupNameInput = group?.Name ?? string.Empty;
+        SetGroupInputFromSnapshot(group?.Name ?? string.Empty);
 
         var shortcuts = _session.Snapshot.Groups
             .FirstOrDefault(
@@ -964,6 +967,7 @@ public sealed class ManagerViewModel : ObservableObject
     private void SetSelectedShortcut(
         ManagerShortcutItemViewModel? shortcut)
     {
+        using var _ = new Reloading(this);
         if (_selectedShortcut is not null)
         {
             _selectedShortcut.SetSelected(false);
@@ -974,10 +978,77 @@ public sealed class ManagerViewModel : ObservableObject
             shortcut,
             nameof(SelectedShortcut));
         shortcut?.SetSelected(true);
-        ShortcutDisplayNameInput = shortcut?.DisplayName ?? string.Empty;
-        SelectedShortcutTargetPath = shortcut?.TargetPath ?? string.Empty;
+        SetShortcutInputFromSnapshot(shortcut);
         RaiseShortcutCommandStateChanged();
         RaiseManagerStateChanged();
+    }
+
+    private void SetGroupInputFromSnapshot(string value)
+    {
+        if (!_isReloadingPresentation)
+        {
+            throw new InvalidOperationException(
+                "Group presentation input can only be reloaded internally.");
+        }
+
+        if (!SetProperty(
+                ref _groupNameInput,
+                value,
+                nameof(GroupNameInput)))
+        {
+            return;
+        }
+
+        OnPropertyChanged(nameof(CanApplyGroupName));
+        OnPropertyChanged(nameof(CanAddGroup));
+    }
+
+    private void SetShortcutInputFromSnapshot(
+        ManagerShortcutItemViewModel? shortcut)
+    {
+        if (!_isReloadingPresentation)
+        {
+            throw new InvalidOperationException(
+                "Shortcut presentation input can only be reloaded internally.");
+        }
+
+        if (SetProperty(
+                ref _shortcutDisplayNameInput,
+                shortcut?.DisplayName ?? string.Empty,
+                nameof(ShortcutDisplayNameInput)))
+        {
+            OnPropertyChanged(nameof(CanApplyShortcutName));
+        }
+
+        SetProperty(
+            ref _selectedShortcutTargetPath,
+            shortcut?.TargetPath ?? string.Empty,
+            nameof(SelectedShortcutTargetPath));
+    }
+
+    private sealed class Reloading : IDisposable
+    {
+        private readonly ManagerViewModel _owner;
+        private readonly bool _wasReloading;
+        private bool _disposed;
+
+        public Reloading(ManagerViewModel owner)
+        {
+            _owner = owner ?? throw new ArgumentNullException(nameof(owner));
+            _wasReloading = owner._isReloadingPresentation;
+            owner._isReloadingPresentation = true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _owner._isReloadingPresentation = _wasReloading;
+            _disposed = true;
+        }
     }
 
     private ManagerCommandResult FailSelection(string message)

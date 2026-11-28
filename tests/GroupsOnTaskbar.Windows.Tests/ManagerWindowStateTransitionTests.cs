@@ -147,6 +147,98 @@ public sealed class ManagerWindowStateTransitionTests
             "Configuration changed elsewhere.",
             ManagerWindowStateTransition.ConfigurationConflictMessage,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "Finish or cancel pending changes, then close/reopen",
+            ManagerWindowStateTransition.ConfigurationConflictMessage,
+            StringComparison.Ordinal);
+        Assert.Equal(
+            ManagerWindowStateTransition.ConfigurationConflictMessage,
+            ManagerWindowStateTransition.GetBlockedTransitionMessage(
+                ManagerState.SelectedGroup,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+    }
+
+    [Theory]
+    [MemberData(nameof(LockedToUsableTransitions))]
+    public void Pending_unavailable_state_preserves_same_configuration(
+        ManagerState previousState,
+        ConfigurationLoadKind incomingKind)
+    {
+        var configuration = LauncherConfiguration.Empty;
+        var incomingState = CreateLoadState(
+            incomingKind,
+            configuration);
+
+        Assert.False(
+            ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
+                previousState,
+                incomingState,
+                configuration,
+                configuration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+        Assert.False(
+            ManagerWindowStateTransition.ShouldReportConfigurationConflict(
+                previousState,
+                incomingState,
+                configuration,
+                configuration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+        Assert.Equal(
+            ManagerWindowStateTransition.PendingChangesTransitionMessage,
+            ManagerWindowStateTransition.GetBlockedTransitionMessage(
+                previousState,
+                incomingState,
+                configuration,
+                configuration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+    }
+
+    [Theory]
+    [InlineData(ManagerState.RuntimeUnavailable)]
+    [InlineData(ManagerState.ConfigCorrupt)]
+    [InlineData(ManagerState.ConfigUnreadable)]
+    [InlineData(ManagerState.UnsupportedSchema)]
+    public void Pending_unavailable_state_reports_different_configuration(
+        ManagerState previousState)
+    {
+        var committedConfiguration = LauncherConfiguration.Empty;
+        var currentConfiguration = CreateDifferentConfiguration();
+        var incomingState = CreateLoadState(
+            ConfigurationLoadKind.Loaded,
+            currentConfiguration);
+
+        Assert.False(
+            ManagerWindowStateTransition.ShouldRebuildManagerViewModel(
+                previousState,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+        Assert.True(
+            ManagerWindowStateTransition.ShouldReportConfigurationConflict(
+                previousState,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
+        Assert.Equal(
+            ManagerWindowStateTransition.ConfigurationConflictMessage,
+            ManagerWindowStateTransition.GetBlockedTransitionMessage(
+                previousState,
+                incomingState,
+                currentConfiguration,
+                committedConfiguration,
+                hasPendingChanges: true,
+                isInteractionLocked: false));
     }
 
     [Fact]
