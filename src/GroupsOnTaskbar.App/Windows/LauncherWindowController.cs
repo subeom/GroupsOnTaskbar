@@ -3,6 +3,7 @@ using GroupsOnTaskbar.App.Interop;
 using GroupsOnTaskbar.App.ViewModels;
 using GroupsOnTaskbar.Core.Launch;
 using GroupsOnTaskbar.Core.Placement;
+using GroupsOnTaskbar.Core.Presentation;
 using GroupsOnTaskbar_App;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -20,15 +21,14 @@ public sealed class LauncherWindowController
     private const int LogicalLauncherGap = 8;
     private const int EdgeFallbackPixels = 24;
     private static readonly TimeSpan DeactivationHideDelay = TimeSpan.FromMilliseconds(300);
-    private static readonly TimeSpan TaskbarDeactivationHideDelay = TimeSpan.FromSeconds(1);
 
     private readonly MainWindow _window;
     private readonly AppWindow _appWindow;
     private readonly ContentControl _rootHost;
     private readonly IAppLaunchService _appLaunchService;
     private readonly Action<Guid?>? _settingsRequestHandler;
+    private readonly LauncherVisibilityState _visibilityState = new();
 
-    private bool _isVisible;
     private CancellationTokenSource? _pendingDeactivationHide;
 
     public LauncherWindowController(
@@ -55,7 +55,7 @@ public sealed class LauncherWindowController
 
     public void Toggle()
     {
-        if (_isVisible)
+        if (_visibilityState.IsVisible)
         {
             Hide();
             return;
@@ -68,7 +68,7 @@ public sealed class LauncherWindowController
     {
         CancelPendingDeactivationHide();
         _appWindow.Hide();
-        _isVisible = false;
+        _visibilityState.MarkHidden();
     }
 
     private void ConfigureWindow()
@@ -127,7 +127,7 @@ public sealed class LauncherWindowController
         _appWindow.Show();
         _window.Activate();
         _rootHost.Focus(FocusState.Programmatic);
-        _isVisible = true;
+        _visibilityState.MarkShown();
     }
 
     private async void OnWindowActivated(object sender, WindowActivatedEventArgs args)
@@ -138,22 +138,23 @@ public sealed class LauncherWindowController
             return;
         }
 
-        if (SuppressDeactivationHide)
+        CancelPendingDeactivationHide();
+        if (!_visibilityState.ShouldHideOnDeactivation(
+                SuppressDeactivationHide,
+                IsPointerInTaskbarArea()))
         {
             return;
         }
 
-        CancelPendingDeactivationHide();
         var cancellation = new CancellationTokenSource();
         _pendingDeactivationHide = cancellation;
 
         try
         {
-            var hideDelay = IsPointerInTaskbarArea()
-                ? TaskbarDeactivationHideDelay
-                : DeactivationHideDelay;
-            await Task.Delay(hideDelay, cancellation.Token);
-            if (_isVisible && !SuppressDeactivationHide)
+            await Task.Delay(DeactivationHideDelay, cancellation.Token);
+            if (_visibilityState.ShouldHideOnDeactivation(
+                    SuppressDeactivationHide,
+                    IsPointerInTaskbarArea()))
             {
                 Hide();
             }
