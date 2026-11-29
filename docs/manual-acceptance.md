@@ -23,7 +23,7 @@ Windows 11 desktop.
 4. Install the package:
 
    ```powershell
-   Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.2.0_x64.msix
+   Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.3.0_x64.msix
    ```
 
 5. Pin **Taskbar Groups** to the taskbar from Start.

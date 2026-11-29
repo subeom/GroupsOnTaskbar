@@ -2,7 +2,22 @@ namespace GroupsOnTaskbar.Core.Presentation;
 
 public sealed class LauncherVisibilityState
 {
+    private static readonly TimeSpan DefaultShowGracePeriod = TimeSpan.FromSeconds(1);
+
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _showGracePeriod;
     private bool _isShowInProgress;
+    private DateTimeOffset _shownAtUtc;
+
+    public LauncherVisibilityState(
+        TimeProvider? timeProvider = null,
+        TimeSpan? showGracePeriod = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _showGracePeriod = showGracePeriod ?? DefaultShowGracePeriod;
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(_showGracePeriod, TimeSpan.Zero);
+    }
 
     public bool IsVisible { get; private set; }
 
@@ -18,6 +33,7 @@ public sealed class LauncherVisibilityState
     {
         IsVisible = true;
         _isShowInProgress = false;
+        _shownAtUtc = _timeProvider.GetUtcNow();
     }
 
     public void MarkActivated()
@@ -39,5 +55,6 @@ public sealed class LauncherVisibilityState
         => IsVisible
             && HasActivatedSinceShown
             && !suppressDeactivationHide
-            && !pointerIsInTaskbarArea;
+            && !pointerIsInTaskbarArea
+            && _timeProvider.GetUtcNow() - _shownAtUtc >= _showGracePeriod;
 }
