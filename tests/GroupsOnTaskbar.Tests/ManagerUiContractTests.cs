@@ -31,6 +31,52 @@ public sealed class ManagerUiContractTests
     }
 
     [Fact]
+    public void Manager_updates_mutable_shortcut_availability_bindings()
+    {
+        var xaml = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ManagerWindow.xaml"));
+
+        Assert.Contains(
+            "AutomationProperties.Name=\"{x:Bind AccessibleName, Mode=OneWay}\"",
+            xaml,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Visibility=\"{x:Bind AvailabilityVisibility, Mode=OneWay}\"",
+            xaml,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Text=\"{x:Bind AvailabilityText, Mode=OneWay}\"",
+            xaml,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Manager_wraps_the_complete_layout_in_horizontal_and_vertical_scrolling()
+    {
+        var document = XDocument.Load(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ManagerWindow.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var root = Assert.Single(
+            document.Descendants(),
+            element => (string?)element.Attribute(x + "Name")
+                == "ManagerRoot");
+
+        Assert.Equal("ScrollViewer", root.Name.LocalName);
+        Assert.Equal(
+            "Auto",
+            (string?)root.Attribute("HorizontalScrollBarVisibility"));
+        Assert.Equal(
+            "Auto",
+            (string?)root.Attribute("VerticalScrollBarVisibility"));
+        Assert.Equal("900", (string?)Assert.Single(root.Elements()).Attribute("MinWidth"));
+        Assert.Equal("700", (string?)Assert.Single(root.Elements()).Attribute("MinHeight"));
+    }
+
+    [Fact]
     public void Manager_initial_size_is_fitted_and_centered_in_work_area()
     {
         var source = File.ReadAllText(RepositoryPathLocator.Get(

@@ -15,10 +15,16 @@
         <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
 
-    <Grid
+    <ScrollViewer
         x:Name="ManagerRoot"
-        Padding="24,16,24,16"
-        RowSpacing="12">
+        AutomationProperties.AutomationId="ManagerRootScrollViewer"
+        HorizontalScrollBarVisibility="Auto"
+        VerticalScrollBarVisibility="Auto">
+        <Grid
+            MinWidth="900"
+            MinHeight="700"
+            Padding="24,16,24,16"
+            RowSpacing="12">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator
                 x:Name="SaveKeyboardAccelerator"
@@ -267,8 +273,8 @@
                                     <Button
                                         HorizontalAlignment="Stretch"
                                         HorizontalContentAlignment="Stretch"
-                                        AutomationProperties.HelpText="{x:Bind TargetPathHelpText}"
-                                        AutomationProperties.Name="{x:Bind AccessibleName}"
+                                        AutomationProperties.HelpText="{x:Bind TargetPathHelpText, Mode=OneWay}"
+                                        AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}"
                                         BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                                         Click="OnShortcutButtonClick"
                                         Tag="{x:Bind Id}"
@@ -296,7 +302,7 @@
                                                 <StackPanel
                                                     Orientation="Horizontal"
                                                     Spacing="4"
-                                                    Visibility="{x:Bind AvailabilityVisibility}">
+                                                    Visibility="{x:Bind AvailabilityVisibility, Mode=OneWay}">
                                                     <FontIcon
                                                         AutomationProperties.AccessibilityView="Raw"
                                                         FontSize="12"
@@ -305,7 +311,7 @@
                                                     <TextBlock
                                                         Foreground="{ThemeResource SystemFillColorCautionBrush}"
                                                         Style="{ThemeResource CaptionTextBlockStyle}"
-                                                        Text="{x:Bind AvailabilityText}" />
+                                                        Text="{x:Bind AvailabilityText, Mode=OneWay}" />
                                                 </StackPanel>
                                             </StackPanel>
                                         </Grid>
@@ -454,5 +460,6 @@
                     IsEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}" />
             </StackPanel>
         </Grid>
-    </Grid>
+        </Grid>
+    </ScrollViewer>
 </Window>
