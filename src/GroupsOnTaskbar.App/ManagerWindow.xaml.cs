@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using GroupsOnTaskbar.App.ViewModels;
 using GroupsOnTaskbar.Core.Models;
+using GroupsOnTaskbar.Core.Placement;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -109,15 +110,31 @@ public sealed partial class ManagerWindow : Window
 
         var hwnd = WindowNative.GetWindowHandle(this);
         var scale = GetDpiForWindow(hwnd) / 96.0;
-        AppWindow.Resize(
-            new SizeInt32(
-                (int)Math.Round(
-                    LogicalWindowWidth * scale,
-                    MidpointRounding.AwayFromZero),
-                (int)Math.Round(
-                    LogicalWindowHeight * scale,
-                    MidpointRounding.AwayFromZero)));
+        var desiredWidth = (int)Math.Round(
+            LogicalWindowWidth * scale,
+            MidpointRounding.AwayFromZero);
+        var desiredHeight = (int)Math.Round(
+            LogicalWindowHeight * scale,
+            MidpointRounding.AwayFromZero);
+        var displayArea = DisplayArea.GetFromWindowId(
+            AppWindow.Id,
+            DisplayAreaFallback.Nearest);
+        var placement = WindowPlacementCalculator
+            .FitCenteredToWorkArea(
+                ToScreenRect(displayArea.WorkArea),
+                desiredWidth,
+                desiredHeight);
+
+        AppWindow.MoveAndResize(
+            new RectInt32(
+                placement.X,
+                placement.Y,
+                placement.Width,
+                placement.Height));
     }
+
+    private static ScreenRect ToScreenRect(RectInt32 rect)
+        => new(rect.X, rect.Y, rect.Width, rect.Height);
 
     private void OnManagerRootLoaded(object sender, RoutedEventArgs e)
         => SyncPresentationFromViewModel();

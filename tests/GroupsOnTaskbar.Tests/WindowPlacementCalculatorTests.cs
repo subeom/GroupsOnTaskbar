@@ -5,6 +5,53 @@ namespace GroupsOnTaskbar.Tests;
 
 public sealed class WindowPlacementCalculatorTests
 {
+    [Fact]
+    public void FitCenteredToWorkArea_ClampsDoubleDpiManagerToDisplay()
+    {
+        var placement = WindowPlacementCalculator.FitCenteredToWorkArea(
+            new ScreenRect(0, 0, 1920, 1080),
+            desiredWidth: 2240,
+            desiredHeight: 1560);
+
+        Assert.Equal(new ScreenRect(0, 0, 1920, 1080), placement);
+    }
+
+    [Fact]
+    public void FitCenteredToWorkArea_CentersWithinNegativeOriginWorkArea()
+    {
+        var workArea = new ScreenRect(-2560, -1440, 1920, 1080);
+
+        var placement = WindowPlacementCalculator.FitCenteredToWorkArea(
+            workArea,
+            desiredWidth: 1120,
+            desiredHeight: 780);
+
+        Assert.Equal(new ScreenRect(-2160, -1290, 1120, 780), placement);
+        AssertInside(workArea, placement);
+    }
+
+    [Theory]
+    [InlineData(0, 100, 100, 100)]
+    [InlineData(-1, 100, 100, 100)]
+    [InlineData(100, 0, 100, 100)]
+    [InlineData(100, -1, 100, 100)]
+    [InlineData(100, 100, 0, 100)]
+    [InlineData(100, 100, -1, 100)]
+    [InlineData(100, 100, 100, 0)]
+    [InlineData(100, 100, 100, -1)]
+    public void FitCenteredToWorkArea_WithInvalidDimensions_Throws(
+        int workAreaWidth,
+        int workAreaHeight,
+        int desiredWidth,
+        int desiredHeight)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            WindowPlacementCalculator.FitCenteredToWorkArea(
+                new ScreenRect(0, 0, workAreaWidth, workAreaHeight),
+                desiredWidth,
+                desiredHeight));
+    }
+
     public static TheoryData<int, int, double, TaskbarEdge> RealViewportCases
     {
         get

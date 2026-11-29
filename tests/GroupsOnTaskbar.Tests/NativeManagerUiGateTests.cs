@@ -64,7 +64,6 @@ public sealed class NativeManagerUiGateTests
                 "-AutomationId \"ManagerShortcutsRepeater\"",
                 "-AutomationId \"ManagerMoveGroupUpButton\"",
                 "-AutomationId \"ManagerSaveButton\"",
-                "-Value \"ManagerCancelButton\"",
                 "Get-UiButtonChildOrder",
                 "Assert-PersistedGroupOrder",
                 "MANAGER_UIA_OK"
@@ -165,7 +164,6 @@ public sealed class NativeManagerUiGateTests
                 "[switch] $FailOnProcessExit",
                 "Assert-ManagerProcessAlive",
                 "-RequireAlive $true",
-                "-FailOnProcessExit",
                 "Manager exited while the round-trip save was being completed.",
                 "Manager exited while the round trip was closing its window."
             ],
@@ -173,5 +171,44 @@ public sealed class NativeManagerUiGateTests
                 contract,
                 script,
                 StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Native_Manager_UIA_round_trip_requires_automatic_close()
+    {
+        var script = File.ReadAllText(
+            RepositoryPathLocator.Get(
+                "scripts",
+                "Verify-ManagerUi.ps1"));
+        var start = script.IndexOf(
+            "function Close-ManagerAfterSave",
+            StringComparison.Ordinal);
+        var end = script.IndexOf(
+            "function Assert-PersistedGroupOrder",
+            start,
+            StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+
+        var close = script[start..end];
+        Assert.DoesNotContain(
+            "ManagerCancelButton",
+            close,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "Invoke-UiButton",
+            close,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "$Process.HasExited",
+            close,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "throw",
+            close,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Assert-ManagerProcessAlive",
+            close,
+            StringComparison.Ordinal);
     }
 }

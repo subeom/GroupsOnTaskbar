@@ -60,6 +60,22 @@ public sealed class ManagerStateSourceContractTests
             existingWindowBranch,
             StringComparison.Ordinal);
         Assert.Contains(
+            "ShouldRefreshTargetAvailability(",
+            existingWindowBranch,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "existingWindow.ViewModel\n"
+            + "                            .RefreshTargetAvailability();",
+            existingWindowBranch,
+            StringComparison.Ordinal);
+        Assert.True(
+            existingWindowBranch.IndexOf(
+                ".RefreshTargetAvailability();",
+                StringComparison.Ordinal)
+            < existingWindowBranch.IndexOf(
+                "existingWindow.Activate();",
+                StringComparison.Ordinal));
+        Assert.Contains(
             "blockedTransitionMessage",
             existingWindowBranch,
             StringComparison.Ordinal);

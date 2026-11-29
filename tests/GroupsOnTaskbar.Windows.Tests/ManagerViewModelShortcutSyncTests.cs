@@ -1,5 +1,6 @@
 using GroupsOnTaskbar.App.Services;
 using GroupsOnTaskbar.App.ViewModels;
+using GroupsOnTaskbar.App.Windows;
 using GroupsOnTaskbar.Core.Configuration;
 using GroupsOnTaskbar.Core.Models;
 using GroupsOnTaskbar.Core.Validation;
@@ -908,6 +909,164 @@ public sealed class ManagerViewModelShortcutSyncTests
             remove => Assert.Equal(
                 ManagerStateAction.RemoveTarget,
                 remove.Action));
+    }
+
+    [Fact]
+    public void RefreshTargetAvailability_UpdatesSelectedStateWithoutRebuildingPresentation()
+    {
+        var targetPath = @"C:\Apps\Work.exe";
+        var target = new AppShortcut(
+            Guid.NewGuid(),
+            "Work app",
+            targetPath,
+            0);
+        var otherTargetPath = @"C:\Apps\Other.exe";
+        var otherTarget = new AppShortcut(
+            Guid.NewGuid(),
+            "Other app",
+            otherTargetPath,
+            1);
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(
+                    Guid.NewGuid(),
+                    "Work",
+                    0,
+                    [target, otherTarget])
+            ]);
+        var availability = new Dictionary<string, bool>(
+            StringComparer.OrdinalIgnoreCase)
+        {
+            [targetPath] = true,
+            [otherTargetPath] = true
+        };
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(
+                configuration,
+                new RecordingGroupStore(configuration),
+                _ => true),
+            entryShortcutSyncService: null,
+            previousConfiguration: configuration,
+            targetExists: path =>
+                availability.TryGetValue(path, out var exists) && exists);
+        var selectedGroup = Assert.IsType<ManagerGroupItemViewModel>(
+            viewModel.SelectedGroup);
+        var selectedShortcut =
+            Assert.IsType<ManagerShortcutItemViewModel>(
+                viewModel.SelectedShortcut);
+        var managerChanges = new List<string>();
+        var shortcutChanges = new List<string>();
+        viewModel.PropertyChanged += (_, args) =>
+            managerChanges.Add(args.PropertyName!);
+        selectedShortcut.PropertyChanged += (_, args) =>
+            shortcutChanges.Add(args.PropertyName!);
+
+        Assert.Equal(ManagerState.SelectedGroup, viewModel.State);
+        availability[targetPath] = false;
+        availability[otherTargetPath] = false;
+
+        viewModel.RefreshTargetAvailability();
+
+        Assert.Same(selectedGroup, viewModel.SelectedGroup);
+        Assert.Same(selectedShortcut, viewModel.SelectedShortcut);
+        Assert.False(selectedShortcut.IsAvailable);
+        Assert.All(viewModel.Shortcuts, shortcut =>
+            Assert.False(shortcut.IsAvailable));
+        Assert.Equal(ManagerState.MissingTarget, viewModel.State);
+        Assert.Equal(
+            "ManagerMissingTargetState",
+            viewModel.StateViewModel.AutomationId);
+        Assert.Contains(
+            nameof(ManagerShortcutItemViewModel.IsAvailable),
+            shortcutChanges);
+        Assert.Contains(
+            nameof(ManagerViewModel.StateViewModel),
+            managerChanges);
+        Assert.Contains(
+            nameof(ManagerViewModel.CanReselectShortcut),
+            managerChanges);
+
+        availability[targetPath] = true;
+        availability[otherTargetPath] = true;
+        viewModel.RefreshTargetAvailability();
+
+        Assert.Same(selectedGroup, viewModel.SelectedGroup);
+        Assert.Same(selectedShortcut, viewModel.SelectedShortcut);
+        Assert.True(selectedShortcut.IsAvailable);
+        Assert.All(viewModel.Shortcuts, shortcut =>
+            Assert.True(shortcut.IsAvailable));
+        Assert.Equal(ManagerState.SelectedGroup, viewModel.State);
+        Assert.Equal(
+            "ManagerSelectedGroupState",
+            viewModel.StateViewModel.AutomationId);
+    }
+
+    [Fact]
+    public void RefreshOnPendingSameConfiguration_PreservesEditsAndSelection()
+    {
+        var targetPath = @"C:\Apps\Work.exe";
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [
+                new AppGroup(
+                    Guid.NewGuid(),
+                    "Original",
+                    0,
+                    [
+                        new AppShortcut(
+                            Guid.NewGuid(),
+                            "Work app",
+                            targetPath,
+                            0)
+                    ])
+            ]);
+        var availability = new Dictionary<string, bool>(
+            StringComparer.OrdinalIgnoreCase)
+        {
+            [targetPath] = true
+        };
+        var viewModel = new ManagerViewModel(
+            new SettingsSession(
+                configuration,
+                new RecordingGroupStore(configuration),
+                _ => true),
+            entryShortcutSyncService: null,
+            previousConfiguration: configuration,
+            targetExists: path =>
+                availability.TryGetValue(path, out var exists) && exists);
+        viewModel.GroupNameInput = "Pending rename";
+        Assert.True(viewModel.ApplyGroupName().Success);
+        Assert.True(viewModel.HasPendingChanges);
+        var selectedGroup = Assert.IsType<ManagerGroupItemViewModel>(
+            viewModel.SelectedGroup);
+        var selectedShortcut =
+            Assert.IsType<ManagerShortcutItemViewModel>(
+                viewModel.SelectedShortcut);
+        var shouldRefresh =
+            ManagerWindowStateTransition.ShouldRefreshTargetAvailability(
+                viewModel.State,
+                new ConfigurationLoadState(
+                    ConfigurationLoadKind.Loaded,
+                    configuration,
+                    "settings-v1.json",
+                    []),
+                configuration,
+                viewModel,
+                runtimeUnavailableMessage: null);
+        Assert.True(shouldRefresh);
+
+        availability[targetPath] = false;
+        viewModel.RefreshTargetAvailability();
+
+        Assert.True(viewModel.HasPendingChanges);
+        Assert.Equal(configuration, viewModel.CommittedSnapshot);
+        Assert.Equal("Pending rename", viewModel.GroupNameInput);
+        Assert.Equal("Pending rename", viewModel.SelectedGroup?.Name);
+        Assert.Same(selectedGroup, viewModel.SelectedGroup);
+        Assert.Same(selectedShortcut, viewModel.SelectedShortcut);
+        Assert.False(selectedShortcut.IsAvailable);
+        Assert.Equal(ManagerState.MissingTarget, viewModel.State);
     }
 
     [Fact]

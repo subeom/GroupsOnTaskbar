@@ -2,6 +2,23 @@ namespace GroupsOnTaskbar.Core.Placement;
 
 public static class WindowPlacementCalculator
 {
+    public static ScreenRect FitCenteredToWorkArea(
+        ScreenRect workArea,
+        int desiredWidth,
+        int desiredHeight)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(desiredWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(desiredHeight);
+        ThrowIfInvalidWorkArea(workArea);
+
+        var width = Math.Min(desiredWidth, workArea.Width);
+        var height = Math.Min(desiredHeight, workArea.Height);
+        var x = (long)workArea.X + ((workArea.Width - width) / 2L);
+        var y = (long)workArea.Y + ((workArea.Height - height) / 2L);
+
+        return new ScreenRect((int)x, (int)y, width, height);
+    }
+
     public static ScreenRect Calculate(
         ScreenRect monitor,
         ScreenRect workArea,

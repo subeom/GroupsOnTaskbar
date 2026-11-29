@@ -457,6 +457,16 @@ public sealed class ManagerViewModel : ObservableObject
                 : $"Selected {shortcut.DisplayName}.");
     }
 
+    public void RefreshTargetAvailability()
+    {
+        foreach (var shortcut in Shortcuts)
+        {
+            shortcut.SetAvailable(_targetExists(shortcut.TargetPath));
+        }
+
+        RaiseManagerStateChanged();
+    }
+
     public ManagerCommandResult AddGroup()
     {
         if (RejectMutationWhileSaving())
@@ -1419,6 +1429,7 @@ public sealed class ManagerGroupItemViewModel : ObservableObject
 
 public sealed class ManagerShortcutItemViewModel : ObservableObject
 {
+    private bool _isAvailable;
     private bool _isSelected;
 
     public ManagerShortcutItemViewModel(
@@ -1432,7 +1443,7 @@ public sealed class ManagerShortcutItemViewModel : ObservableObject
         DisplayName = displayName;
         TargetPath = targetPath;
         SortOrder = sortOrder;
-        IsAvailable = isAvailable;
+        _isAvailable = isAvailable;
     }
 
     public Guid Id { get; }
@@ -1443,7 +1454,21 @@ public sealed class ManagerShortcutItemViewModel : ObservableObject
 
     public int SortOrder { get; }
 
-    public bool IsAvailable { get; }
+    public bool IsAvailable
+    {
+        get => _isAvailable;
+        private set
+        {
+            if (!SetProperty(ref _isAvailable, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(AccessibleName));
+            OnPropertyChanged(nameof(AvailabilityText));
+            OnPropertyChanged(nameof(AvailabilityVisibility));
+        }
+    }
 
     public bool IsSelected => _isSelected;
 
@@ -1470,5 +1495,10 @@ public sealed class ManagerShortcutItemViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(SelectionVisibility));
+    }
+
+    internal void SetAvailable(bool value)
+    {
+        IsAvailable = value;
     }
 }

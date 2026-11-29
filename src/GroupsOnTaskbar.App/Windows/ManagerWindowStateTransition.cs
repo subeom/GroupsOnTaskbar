@@ -128,6 +128,27 @@ public static class ManagerWindowStateTransition
             existingViewModel.IsInteractionLocked);
     }
 
+    public static bool ShouldRefreshTargetAvailability(
+        ManagerState previousState,
+        ConfigurationLoadState? incomingState,
+        LauncherConfiguration currentConfig,
+        ManagerViewModel existingViewModel,
+        string? runtimeUnavailableMessage)
+    {
+        ArgumentNullException.ThrowIfNull(currentConfig);
+        ArgumentNullException.ThrowIfNull(existingViewModel);
+
+        return runtimeUnavailableMessage is null
+            && IsNormalState(previousState)
+            && IsUsableIncomingState(incomingState)
+            && currentConfig.Equals(existingViewModel.CommittedSnapshot)
+            && !ShouldRebuildManagerViewModel(
+                previousState,
+                incomingState,
+                currentConfig,
+                existingViewModel);
+    }
+
     public static string? GetBlockedTransitionMessage(
         ManagerState previousState,
         ConfigurationLoadState? incomingState,

@@ -30,6 +30,40 @@ public sealed class ManagerUiContractTests
             });
     }
 
+    [Fact]
+    public void Manager_initial_size_is_fitted_and_centered_in_work_area()
+    {
+        var source = File.ReadAllText(RepositoryPathLocator.Get(
+            "src",
+            "GroupsOnTaskbar.App",
+            "ManagerWindow.xaml.cs"));
+        var configure = GetMethodSource(
+            source,
+            "private void ConfigureWindow");
+        var displayArea = configure.IndexOf(
+            "DisplayArea.GetFromWindowId(",
+            StringComparison.Ordinal);
+        var fit = configure.IndexOf(
+            ".FitCenteredToWorkArea(",
+            StringComparison.Ordinal);
+        var moveAndResize = configure.IndexOf(
+            "AppWindow.MoveAndResize(",
+            StringComparison.Ordinal);
+
+        Assert.True(displayArea >= 0 && fit > displayArea);
+        Assert.True(moveAndResize > fit);
+        Assert.All(
+            [
+                "presenter.IsResizable = true;",
+                "presenter.IsMaximizable = true;",
+                "presenter.IsMinimizable = true;"
+            ],
+            contract => Assert.Contains(
+                contract,
+                configure,
+                StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("OnGroupButtonClick")]
     [InlineData("OnShortcutButtonClick")]

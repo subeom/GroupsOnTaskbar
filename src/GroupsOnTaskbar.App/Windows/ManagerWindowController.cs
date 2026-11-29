@@ -127,6 +127,18 @@ public sealed class ManagerWindowController
                             blockedTransitionMessage);
                     }
 
+                    if (ManagerWindowStateTransition
+                        .ShouldRefreshTargetAvailability(
+                            existingWindow.ViewModel.State,
+                            startupLoadState,
+                            currentConfiguration,
+                            existingWindow.ViewModel,
+                            runtimeUnavailableMessage))
+                    {
+                        existingWindow.ViewModel
+                            .RefreshTargetAvailability();
+                    }
+
                     existingWindow.Activate();
                     return;
                 }

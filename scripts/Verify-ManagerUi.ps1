@@ -1071,47 +1071,15 @@ function Close-ManagerAfterSave {
             return
         }
 
-        $cancelButton = Find-UiElement `
-            -Scope $managerRoot `
-            -PropertyId $uiaAutomationIdPropertyId `
-            -Value "ManagerCancelButton" `
-            -Process $Process
-        if ($null -eq $cancelButton) {
-            Start-Sleep -Milliseconds 100
-            continue
-        }
-
-        try {
-            $isEnabled = [bool](Get-UiProperty `
-                -Element $cancelButton `
-                -PropertyId $uiaIsEnabledPropertyId)
-            $buttonName = [string](Get-UiProperty `
-                -Element $cancelButton `
-                -PropertyId $uiaNamePropertyId)
-        }
-        catch {
-            Start-Sleep -Milliseconds 100
-            continue
-        }
-
-        if ($isEnabled -and $buttonName -ceq "Close") {
-            Invoke-UiButton -Button $cancelButton
-            Wait-UiElementMissing `
-                -Scope $desktop `
-                -AutomationId "ManagerRoot" `
-                -Process $Process `
-                -TimeoutSeconds 20 `
-                -FailOnProcessExit
-            Assert-ManagerProcessAlive `
-                -Process $Process `
-                -Operation "after the Manager Close action"
-            return
-        }
-
         Start-Sleep -Milliseconds 100
     }
 
-    throw "The Manager Cancel button did not become the Close action after save."
+    $Process.Refresh()
+    if ($Process.HasExited) {
+        throw "Manager exited while waiting for automatic window close after save."
+    }
+
+    throw "ManagerRoot remained open after the save and no explicit close action is allowed."
 }
 
 function Assert-PersistedGroupOrder {
