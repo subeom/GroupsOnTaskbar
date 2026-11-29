@@ -106,6 +106,7 @@ public sealed class LauncherWindowController
     private void ShowAdjacentToTaskbar()
     {
         CancelPendingDeactivationHide();
+        _visibilityState.MarkShowStarted();
         var cursor = NativeMethods.GetCursorPosition();
         var displayArea = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
         var monitor = ToScreenRect(displayArea.OuterBounds);
@@ -134,6 +135,7 @@ public sealed class LauncherWindowController
     {
         if (args.WindowActivationState != WindowActivationState.Deactivated)
         {
+            _visibilityState.MarkActivated();
             CancelPendingDeactivationHide();
             return;
         }

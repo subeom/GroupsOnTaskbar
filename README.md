@@ -72,7 +72,7 @@ Skipping this step makes installation fail with `0x800B0109`
 Install the generated package for the current user:
 
 ```powershell
-Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.1.0_x64.msix
+Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.2.0_x64.msix
 ```
 
 ## Pin Taskbar Groups from Start
@@ -128,10 +128,10 @@ release checks remain manual.
 ## Prepare and publish the development release
 
 The checked-in manifest version is the release package version with the fourth
-segment added. For the current `0.1.1.0` manifest, create verified assets with:
+segment added. For the current `0.1.2.0` manifest, create verified assets with:
 
 ```powershell
-.\scripts\New-ReleaseArtifacts.ps1 -Version 0.1.1
+.\scripts\New-ReleaseArtifacts.ps1 -Version 0.1.2
 ```
 
 The script verifies the manifest version, creates the signed MSIX and public
@@ -140,17 +140,17 @@ development release uses the self-signed local certificate documented above, so
 mark it as a prerelease and do not describe it as a Microsoft Store or
 production-signed package.
 
-After the intended commit is pushed and its `v0.1.1` tag exists, publish the
+After the intended commit is pushed and its `v0.1.2` tag exists, publish the
 verified files with GitHub CLI:
 
 ```powershell
-gh release create v0.1.1 `
-  .\artifacts\package\TaskbarGroups_0.1.1.0_x64.msix `
+gh release create v0.1.2 `
+  .\artifacts\package\TaskbarGroups_0.1.2.0_x64.msix `
   .\artifacts\package\TaskbarGroupsDevelopment.cer `
   .\artifacts\release\SHA256SUMS.txt `
   --verify-tag `
   --prerelease `
-  --title "Taskbar Groups 0.1.1 (development build)" `
+  --title "Taskbar Groups 0.1.2 (development build)" `
   --generate-notes
 ```
 

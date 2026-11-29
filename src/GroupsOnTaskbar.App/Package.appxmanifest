@@ -10,7 +10,7 @@
   <Identity
     Name="GroupsOnTaskbar.TaskbarGroups"
     Publisher="CN=Taskbar Groups Development"
-    Version="0.1.1.0" />
+    Version="0.1.2.0" />
 
   <mp:PhoneIdentity PhoneProductId="1A941E66-227B-4EC7-8A24-438949638C91" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

@@ -18,7 +18,9 @@ public sealed class LauncherVisibilityStateTests
     public void ShouldHideOnDeactivation_HandlesDesktopAndTaskbarSeparately()
     {
         var state = new LauncherVisibilityState();
+        state.MarkShowStarted();
         state.MarkShown();
+        state.MarkActivated();
 
         Assert.True(state.ShouldHideOnDeactivation(
             suppressDeactivationHide: false,
@@ -28,6 +30,31 @@ public sealed class LauncherVisibilityStateTests
             pointerIsInTaskbarArea: true));
         Assert.False(state.ShouldHideOnDeactivation(
             suppressDeactivationHide: true,
+            pointerIsInTaskbarArea: false));
+    }
+
+    [Fact]
+    public void ShouldHideOnDeactivation_WhenShownWithoutActivation_ReturnsFalse()
+    {
+        var state = new LauncherVisibilityState();
+        state.MarkShowStarted();
+        state.MarkShown();
+
+        Assert.False(state.ShouldHideOnDeactivation(
+            suppressDeactivationHide: false,
+            pointerIsInTaskbarArea: false));
+    }
+
+    [Fact]
+    public void MarkActivated_DuringShow_PreservesActivationForLaterDeactivation()
+    {
+        var state = new LauncherVisibilityState();
+        state.MarkShowStarted();
+        state.MarkActivated();
+        state.MarkShown();
+
+        Assert.True(state.ShouldHideOnDeactivation(
+            suppressDeactivationHide: false,
             pointerIsInTaskbarArea: false));
     }
 }
