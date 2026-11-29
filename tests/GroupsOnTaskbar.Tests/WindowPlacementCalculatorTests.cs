@@ -5,6 +5,56 @@ namespace GroupsOnTaskbar.Tests;
 public sealed class WindowPlacementCalculatorTests
 {
     [Fact]
+    public void FitToWorkArea_WhenLogicalSizeAtHighDpiExceedsSmallDisplay_ScalesProportionally()
+    {
+        var fittedSize = WindowPlacementCalculator.FitToWorkArea(
+            new ScreenRect(0, 0, 1366, 768),
+            1120,
+            920,
+            16);
+
+        Assert.Equal(new WindowSize(915, 752), fittedSize);
+    }
+
+    [Fact]
+    public void FitToWorkArea_WhenRequestedSizeFits_PreservesDimensions()
+    {
+        var fittedSize = WindowPlacementCalculator.FitToWorkArea(
+            new ScreenRect(0, 0, 4096, 1680),
+            700,
+            575,
+            10);
+
+        Assert.Equal(new WindowSize(700, 575), fittedSize);
+    }
+
+    [Theory]
+    [InlineData(560, 96, 560)]
+    [InlineData(560, 120, 700)]
+    [InlineData(460, 144, 690)]
+    [InlineData(8, 120, 10)]
+    public void ScaleLogicalPixels_WithDisplayDpi_ReturnsPhysicalDimension(
+        int logicalPixels,
+        int dpi,
+        int expectedPhysicalPixels)
+    {
+        Assert.Equal(expectedPhysicalPixels, WindowPlacementCalculator.ScaleLogicalPixels(logicalPixels, dpi));
+    }
+
+    [Theory]
+    [InlineData(0, 96)]
+    [InlineData(560, 0)]
+    [InlineData(-1, 96)]
+    [InlineData(560, -1)]
+    public void ScaleLogicalPixels_WithInvalidInput_ThrowsArgumentOutOfRangeException(
+        int logicalPixels,
+        int dpi)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => WindowPlacementCalculator.ScaleLogicalPixels(logicalPixels, dpi));
+    }
+
+    [Fact]
     public void Calculate_WithBottomTaskbar_ReturnsPlacementAboveTaskbar()
     {
         var placement = WindowPlacementCalculator.Calculate(

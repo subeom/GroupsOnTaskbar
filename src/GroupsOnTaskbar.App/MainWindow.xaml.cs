@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
     {
         ViewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         InitializeComponent();
+        Title = "Taskbar Groups";
 
         GroupRepeater.ItemsSource = ViewModel.Groups;
         ShortcutRepeater.ItemsSource = ViewModel.VisibleShortcuts;

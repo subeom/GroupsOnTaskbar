@@ -5,6 +5,24 @@ namespace GroupsOnTaskbar.Tests;
 public sealed class LauncherVisibilityStateTests
 {
     [Fact]
+    public void GetToggleAction_UsesPhysicalWindowVisibilityInsteadOfCachedState()
+    {
+        var state = new LauncherVisibilityState();
+        state.MarkShowStarted();
+        state.MarkShown();
+
+        Assert.Equal(
+            LauncherToggleAction.Show,
+            state.GetToggleAction(windowIsVisible: false));
+
+        state.MarkHidden();
+
+        Assert.Equal(
+            LauncherToggleAction.Hide,
+            state.GetToggleAction(windowIsVisible: true));
+    }
+
+    [Fact]
     public void ShouldHideOnDeactivation_BeforeWindowIsMarkedShown_ReturnsFalse()
     {
         var state = new LauncherVisibilityState();

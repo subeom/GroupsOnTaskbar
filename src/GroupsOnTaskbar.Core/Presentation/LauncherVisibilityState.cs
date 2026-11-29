@@ -23,6 +23,11 @@ public sealed class LauncherVisibilityState
 
     public bool HasActivatedSinceShown { get; private set; }
 
+    public LauncherToggleAction GetToggleAction(bool windowIsVisible)
+        => windowIsVisible
+            ? LauncherToggleAction.Hide
+            : LauncherToggleAction.Show;
+
     public void MarkShowStarted()
     {
         _isShowInProgress = true;
@@ -57,4 +62,10 @@ public sealed class LauncherVisibilityState
             && !suppressDeactivationHide
             && !pointerIsInTaskbarArea
             && _timeProvider.GetUtcNow() - _shownAtUtc >= _showGracePeriod;
+}
+
+public enum LauncherToggleAction
+{
+    Show,
+    Hide
 }

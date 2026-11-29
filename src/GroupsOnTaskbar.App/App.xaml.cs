@@ -64,7 +64,6 @@ public partial class App : Application
         var launchService = new ShellAppLaunchService(new ProcessShellExecutor());
 
         _mainWindow = new MainWindow(_launcherViewModel);
-        _mainWindow.Activate();
 
         _launcherWindowController = new LauncherWindowController(
             _mainWindow,
@@ -75,7 +74,6 @@ public partial class App : Application
             _groupStore,
             () => _currentConfiguration,
             async configuration => _ = await LoadLauncherConfigurationAsync(configuration));
-        _mainWindow.AppWindow.Hide();
 
         return Task.CompletedTask;
     }

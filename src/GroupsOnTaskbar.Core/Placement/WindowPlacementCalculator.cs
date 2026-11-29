@@ -2,6 +2,50 @@ namespace GroupsOnTaskbar.Core.Placement;
 
 public static class WindowPlacementCalculator
 {
+    public static WindowSize FitToWorkArea(
+        ScreenRect workArea,
+        int requestedWidth,
+        int requestedHeight,
+        int gap)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestedWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestedHeight);
+        ArgumentOutOfRangeException.ThrowIfNegative(gap);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(workArea.Width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(workArea.Height);
+
+        var maximumWidth = Math.Max(1, workArea.Width - gap);
+        var maximumHeight = Math.Max(1, workArea.Height - gap);
+        var scale = Math.Min(
+            1d,
+            Math.Min(
+                maximumWidth / (double)requestedWidth,
+                maximumHeight / (double)requestedHeight));
+
+        return new WindowSize(
+            Math.Max(1, (int)Math.Floor(requestedWidth * scale)),
+            Math.Max(1, (int)Math.Floor(requestedHeight * scale)));
+    }
+
+    public static int ScaleLogicalPixels(int logicalPixels, int dpi)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(logicalPixels);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dpi);
+
+        var physicalPixels = Math.Round(
+            logicalPixels * (dpi / 96d),
+            MidpointRounding.AwayFromZero);
+
+        if (physicalPixels > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(logicalPixels),
+                "The scaled window dimension exceeds the supported range.");
+        }
+
+        return Math.Max(1, (int)physicalPixels);
+    }
+
     public static ScreenRect Calculate(
         ScreenRect monitor,
         ScreenRect workArea,
@@ -83,3 +127,5 @@ public static class WindowPlacementCalculator
         return edge;
     }
 }
+
+public readonly record struct WindowSize(int Width, int Height);

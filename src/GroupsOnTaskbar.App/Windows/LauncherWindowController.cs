@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.Graphics;
 using Windows.System;
+using WinRT.Interop;
 
 namespace GroupsOnTaskbar.App.Windows;
 
@@ -28,6 +29,7 @@ public sealed class LauncherWindowController
     private readonly IAppLaunchService _appLaunchService;
     private readonly Action<Guid?>? _settingsRequestHandler;
     private readonly LauncherVisibilityState _visibilityState = new();
+    private readonly IntPtr _windowHandle;
 
     private CancellationTokenSource? _pendingDeactivationHide;
 
@@ -41,6 +43,7 @@ public sealed class LauncherWindowController
         _rootHost = window.RootHost;
         _appLaunchService = appLaunchService;
         _settingsRequestHandler = settingsRequestHandler;
+        _windowHandle = WindowNative.GetWindowHandle(window);
 
         ConfigureWindow();
         HookEvents();
@@ -55,7 +58,7 @@ public sealed class LauncherWindowController
 
     public void Toggle()
     {
-        if (_visibilityState.IsVisible)
+        if (_visibilityState.GetToggleAction(IsWindowVisible()) == LauncherToggleAction.Hide)
         {
             Hide();
             return;
@@ -107,28 +110,50 @@ public sealed class LauncherWindowController
     {
         CancelPendingDeactivationHide();
         _visibilityState.MarkShowStarted();
-        var cursor = NativeMethods.GetCursorPosition();
-        var displayArea = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
-        var monitor = ToScreenRect(displayArea.OuterBounds);
-        var workArea = ToScreenRect(displayArea.WorkArea);
-        var scale = _rootHost.XamlRoot?.RasterizationScale ?? 1.0;
-        var windowWidth = Math.Max(1, (int)Math.Round(LogicalWindowWidth * scale, MidpointRounding.AwayFromZero));
-        var windowHeight = Math.Max(1, (int)Math.Round(LogicalWindowHeight * scale, MidpointRounding.AwayFromZero));
-        var gap = Math.Max(0, (int)Math.Round(LogicalLauncherGap * scale, MidpointRounding.AwayFromZero));
-        var placement = WindowPlacementCalculator.Calculate(
-            monitor,
-            workArea,
-            cursor.X,
-            cursor.Y,
-            windowWidth,
-            windowHeight,
-            gap);
 
-        _appWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
-        _appWindow.Show();
-        _window.Activate();
-        _rootHost.Focus(FocusState.Programmatic);
-        _visibilityState.MarkShown();
+        try
+        {
+            var cursor = NativeMethods.GetCursorPosition();
+            var displayArea = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
+            var monitor = ToScreenRect(displayArea.OuterBounds);
+            var workArea = ToScreenRect(displayArea.WorkArea);
+            var dpi = NativeMethods.GetEffectiveDpi(cursor);
+            var windowWidth = WindowPlacementCalculator.ScaleLogicalPixels(LogicalWindowWidth, dpi);
+            var windowHeight = WindowPlacementCalculator.ScaleLogicalPixels(LogicalWindowHeight, dpi);
+            var gap = WindowPlacementCalculator.ScaleLogicalPixels(LogicalLauncherGap, dpi);
+            var fittedSize = WindowPlacementCalculator.FitToWorkArea(
+                workArea,
+                windowWidth,
+                windowHeight,
+                gap);
+            var placement = WindowPlacementCalculator.Calculate(
+                monitor,
+                workArea,
+                cursor.X,
+                cursor.Y,
+                fittedSize.Width,
+                fittedSize.Height,
+                gap);
+
+            _appWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
+            _appWindow.Show();
+            NativeMethods.ShowWindow(_windowHandle);
+            _window.Activate();
+            _rootHost.Focus(FocusState.Programmatic);
+
+            if (!IsWindowVisible())
+            {
+                throw new InvalidOperationException(
+                    "Windows did not make the Taskbar Groups launcher window visible.");
+            }
+
+            _visibilityState.MarkShown();
+        }
+        catch
+        {
+            _visibilityState.MarkHidden();
+            throw;
+        }
     }
 
     private async void OnWindowActivated(object sender, WindowActivatedEventArgs args)
@@ -137,6 +162,12 @@ public sealed class LauncherWindowController
         {
             _visibilityState.MarkActivated();
             CancelPendingDeactivationHide();
+            return;
+        }
+
+        if (!IsWindowVisible())
+        {
+            _visibilityState.MarkHidden();
             return;
         }
 
@@ -180,6 +211,9 @@ public sealed class LauncherWindowController
         _pendingDeactivationHide?.Cancel();
         _pendingDeactivationHide = null;
     }
+
+    private bool IsWindowVisible()
+        => NativeMethods.IsWindowVisible(_windowHandle);
 
     private static bool IsPointerInTaskbarArea()
     {

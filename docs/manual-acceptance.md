@@ -23,7 +23,7 @@ Windows 11 desktop.
 4. Install the package:
 
    ```powershell
-   Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.3.0_x64.msix
+   Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.4.0_x64.msix
    ```
 
 5. Pin **Taskbar Groups** to the taskbar from Start.
@@ -34,6 +34,10 @@ Windows 11 desktop.
       the launcher between visible and hidden without opening another taskbar
       button or process.
 - [ ] Clicking the pin opens the launcher above the clicked taskbar location.
+- [ ] Starting the installed app from Start or Applications opens the launcher
+      on the first attempt; the process does not remain only in the background.
+- [ ] The Start/Applications entry displays the Taskbar Groups icon, not the
+      generic template crossed-X icon.
 - [ ] Clicking the pin again hides the launcher instead of opening a second one.
 - [ ] No second taskbar button appears while the launcher is visible.
 - [ ] `Esc` hides the launcher.

@@ -133,6 +133,41 @@ function Test-IsAdministrator {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Test-ExecutableIcon {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $ExecutablePath
+    )
+
+    if (-not ('GroupsOnTaskbarIcon.NativeMethods' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace GroupsOnTaskbarIcon
+{
+    public static class NativeMethods
+    {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "ExtractIconExW")]
+        public static extern uint ExtractIconEx(
+            string fileName,
+            int iconIndex,
+            IntPtr[] largeIcons,
+            IntPtr[] smallIcons,
+            uint iconCount);
+
+        public static uint CountIcons(string fileName)
+        {
+            return ExtractIconEx(fileName, -1, null, null, 0);
+        }
+    }
+}
+'@
+    }
+
+    return [GroupsOnTaskbarIcon.NativeMethods]::CountIcons($ExecutablePath) -gt 0
+}
+
 New-Item -ItemType Directory -Path $artifactRoot -Force | Out-Null
 
 if (Test-Path $appPackagesRoot) {
@@ -203,6 +238,22 @@ Run this command once from an elevated PowerShell prompt:
 
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE."
+}
+
+$executable = Get-ChildItem (Join-Path $repoRoot 'src\GroupsOnTaskbar.App\bin') `
+    -Recurse `
+    -Filter 'GroupsOnTaskbar.App.exe' `
+    -File `
+    -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTimeUtc -Descending |
+    Select-Object -First 1
+
+if (-not $executable) {
+    throw 'The build completed without producing the launcher executable.'
+}
+
+if (-not (Test-ExecutableIcon -ExecutablePath $executable.FullName)) {
+    throw "The launcher executable '$($executable.FullName)' has no embedded application icon."
 }
 
 $package = Get-ChildItem @($appPackagesRoot, $releaseRoot) -Recurse -Filter *.msix -File -ErrorAction SilentlyContinue |
