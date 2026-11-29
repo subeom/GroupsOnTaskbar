@@ -8,25 +8,21 @@ namespace GroupsOnTaskbar_App;
 
 public sealed partial class MainWindow : Window
 {
-    private bool _isSyncingSelection;
+    private ShortcutViewModel? _managedShortcut;
 
     public MainWindow(LauncherViewModel viewModel)
     {
         ViewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         InitializeComponent();
 
-        RootHostControl.Loaded += OnRootHostLoaded;
+        GroupRepeater.ItemsSource = ViewModel.Groups;
+        ShortcutRepeater.ItemsSource = ViewModel.VisibleShortcuts;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
     }
 
-    private void OnRootHostLoaded(object sender, RoutedEventArgs e)
-    {
-        GroupListView.ItemsSource = ViewModel.Groups;
-        ShortcutGridView.ItemsSource = ViewModel.VisibleShortcuts;
-        SyncSelectionFromViewModel();
-    }
-
     public event EventHandler<ShortcutInvokedEventArgs>? ShortcutInvoked;
+
+    public event EventHandler<ShortcutInvokedEventArgs>? ShortcutManagementRequested;
 
     public event EventHandler? SettingsRequested;
 
@@ -41,11 +37,19 @@ public sealed partial class MainWindow : Window
     public static Visibility BoolToVisibility(bool value)
         => value ? Visibility.Visible : Visibility.Collapsed;
 
-    public void ShowStatus(string title, string message, InfoBarSeverity severity)
+    public void ShowStatus(
+        string title,
+        string message,
+        InfoBarSeverity severity,
+        ShortcutViewModel? managedShortcut = null)
     {
+        _managedShortcut = managedShortcut;
         StatusInfoBar.Title = title;
         StatusInfoBar.Message = message;
         StatusInfoBar.Severity = severity;
+        StatusActionButton.Visibility = managedShortcut is null
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         StatusInfoBar.IsOpen = true;
     }
 
@@ -54,48 +58,29 @@ public sealed partial class MainWindow : Window
         StatusInfoBar.IsOpen = false;
         StatusInfoBar.Title = string.Empty;
         StatusInfoBar.Message = string.Empty;
+        StatusActionButton.Visibility = Visibility.Collapsed;
+        _managedShortcut = null;
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(LauncherViewModel.SelectedGroup))
-        {
-            SyncSelectionFromViewModel();
-        }
-
         if (e.PropertyName == nameof(LauncherViewModel.VisibleShortcuts))
         {
-            ShortcutGridView.ItemsSource = ViewModel.VisibleShortcuts;
+            ShortcutRepeater.ItemsSource = ViewModel.VisibleShortcuts;
         }
     }
 
-    private void SyncSelectionFromViewModel()
+    private void OnGroupButtonClick(object sender, RoutedEventArgs e)
     {
-        _isSyncingSelection = true;
-
-        try
+        if (sender is FrameworkElement { DataContext: GroupViewModel group })
         {
-            GroupListView.SelectedItem = ViewModel.SelectedGroup;
-        }
-        finally
-        {
-            _isSyncingSelection = false;
+            ViewModel.SelectedGroup = group;
         }
     }
 
-    private void OnGroupListViewSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void OnShortcutButtonClick(object sender, RoutedEventArgs e)
     {
-        if (_isSyncingSelection)
-        {
-            return;
-        }
-
-        ViewModel.SelectedGroup = GroupListView.SelectedItem as GroupViewModel;
-    }
-
-    private void OnShortcutGridViewItemClick(object sender, ItemClickEventArgs e)
-    {
-        if (e.ClickedItem is not ShortcutViewModel shortcut || !shortcut.IsAvailable)
+        if (sender is not FrameworkElement { DataContext: ShortcutViewModel shortcut })
         {
             return;
         }
@@ -106,6 +91,14 @@ public sealed partial class MainWindow : Window
     private void OnSettingsButtonClick(object sender, RoutedEventArgs e)
     {
         SettingsRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnStatusActionButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (_managedShortcut is not null)
+        {
+            ShortcutManagementRequested?.Invoke(this, new ShortcutInvokedEventArgs(_managedShortcut));
+        }
     }
 
     private void OnExitButtonClick(object sender, RoutedEventArgs e)

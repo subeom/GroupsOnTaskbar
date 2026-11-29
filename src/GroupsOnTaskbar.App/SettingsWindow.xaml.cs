@@ -6,6 +6,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
+using Windows.Storage;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
@@ -20,7 +21,6 @@ public sealed partial class SettingsWindow : Window
     private static extern uint GetDpiForWindow(IntPtr hWnd);
 
     private bool _isSaving;
-    private bool _isSyncingSelection;
 
     public SettingsWindow(SettingsViewModel viewModel)
     {
@@ -30,15 +30,8 @@ public sealed partial class SettingsWindow : Window
         Title = "Taskbar Groups Settings";
         ConfigureWindow();
 
-        SettingsRoot.Loaded += OnSettingsRootLoaded;
-        ViewModel.PropertyChanged += OnViewModelPropertyChanged;
-    }
-
-    private void OnSettingsRootLoaded(object sender, RoutedEventArgs e)
-    {
-        GroupsListView.ItemsSource = ViewModel.Groups;
-        ShortcutsListView.ItemsSource = ViewModel.Shortcuts;
-        SyncSelectionFromViewModel();
+        GroupsRepeater.ItemsSource = ViewModel.Groups;
+        ShortcutsRepeater.ItemsSource = ViewModel.Shortcuts;
     }
 
     public event EventHandler? CancelRequested;
@@ -80,48 +73,20 @@ public sealed partial class SettingsWindow : Window
         ViewModel.ShortcutDisplayNameInput = ShortcutDisplayNameTextBox.Text;
     }
 
-    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnGroupItemButtonClick(object sender, RoutedEventArgs e)
     {
-        if (e.PropertyName is nameof(SettingsViewModel.SelectedGroup)
-            or nameof(SettingsViewModel.SelectedShortcut))
+        if (sender is FrameworkElement { DataContext: SettingsGroupItemViewModel group })
         {
-            SyncSelectionFromViewModel();
+            ViewModel.SelectedGroup = group;
         }
     }
 
-    private void SyncSelectionFromViewModel()
+    private void OnShortcutItemButtonClick(object sender, RoutedEventArgs e)
     {
-        _isSyncingSelection = true;
-
-        try
+        if (sender is FrameworkElement { DataContext: SettingsShortcutItemViewModel shortcut })
         {
-            GroupsListView.SelectedItem = ViewModel.SelectedGroup;
-            ShortcutsListView.SelectedItem = ViewModel.SelectedShortcut;
+            ViewModel.SelectedShortcut = shortcut;
         }
-        finally
-        {
-            _isSyncingSelection = false;
-        }
-    }
-
-    private void OnGroupsListViewSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isSyncingSelection)
-        {
-            return;
-        }
-
-        ViewModel.SelectedGroup = GroupsListView.SelectedItem as SettingsGroupItemViewModel;
-    }
-
-    private void OnShortcutsListViewSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isSyncingSelection)
-        {
-            return;
-        }
-
-        ViewModel.SelectedShortcut = ShortcutsListView.SelectedItem as SettingsShortcutItemViewModel;
     }
 
     private void OnAddGroupButtonClick(object sender, RoutedEventArgs e)
@@ -153,12 +118,7 @@ public sealed partial class SettingsWindow : Window
 
     private async void OnAddShortcutButtonClick(object sender, RoutedEventArgs e)
     {
-        var picker = new FileOpenPicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        picker.FileTypeFilter.Add(".exe");
-        picker.FileTypeFilter.Add(".lnk");
-
-        var file = await picker.PickSingleFileAsync();
+        var file = await PickShortcutAsync();
         if (file is null)
         {
             return;
@@ -171,6 +131,18 @@ public sealed partial class SettingsWindow : Window
     {
         CommitPendingTextInput();
         ViewModel.ApplyShortcutName();
+    }
+
+    private async void OnChangeShortcutTargetButtonClick(object sender, RoutedEventArgs e)
+    {
+        CommitPendingTextInput();
+        var file = await PickShortcutAsync();
+        if (file is null)
+        {
+            return;
+        }
+
+        ViewModel.ChangeShortcutTarget(file.Path);
     }
 
     private void OnDeleteShortcutButtonClick(object sender, RoutedEventArgs e)
@@ -215,6 +187,15 @@ public sealed partial class SettingsWindow : Window
     {
         ViewModel.Cancel();
         CancelRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async Task<StorageFile?> PickShortcutAsync()
+    {
+        var picker = new FileOpenPicker();
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        picker.FileTypeFilter.Add(".exe");
+        picker.FileTypeFilter.Add(".lnk");
+        return await picker.PickSingleFileAsync();
     }
 }
 

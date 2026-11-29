@@ -40,7 +40,7 @@ The script:
 
 - reuses or creates a code-signing certificate in `CurrentUser\My` with subject `CN=Taskbar Groups Development`
 - exports only the public certificate to `.\artifacts\package\TaskbarGroupsDevelopment.cer`
-- imports that public certificate into `CurrentUser\TrustedPeople` and `CurrentUser\Root`
+- imports that public certificate into `CurrentUser\TrustedPeople`
 - imports it into `LocalMachine\TrustedPeople` when run elevated, and otherwise prints the elevated command you still need to run
 - publishes the WinUI app as a signed x64 MSIX
 - copies the newest package to `.\artifacts\package\TaskbarGroups_0.1.0.0_x64.msix`
@@ -86,41 +86,73 @@ After the package is installed:
 
 The pinned taskbar icon is the single MVP entry point for launching your configured groups.
 
-## Known issues
+## Startup and UI reliability
 
-The MVP installs, saves settings correctly, and passes its full unit-test suite,
-but three problems remain open:
+Taskbar activation no longer uses the `AppLifecycle` COM redirect that produced
+intermittent `0x80004003` exits. The primary process owns a same-user named
+synchronization handle, and each secondary activation increments a counted
+signal that is dispatched on the WinUI queue. Activation processing is serialized
+while configuration reloads, so repeated clicks cannot race window visibility.
 
-- **Startup is unreliable.** The packaged app sometimes launches and shows the
-  flyout, and sometimes exits immediately with `0x80004003` (`E_POINTER`) raised
-  inside `combase.dll`. The failure reproduces on the committed code as well as
-  on several attempted fixes, so it is not caused by any single recent change.
-  `ActivationCoordinator.RedirectToMainInstance` now guards against null
-  activation arguments and swallows redirect failures, which removes one crash
-  path but does not fully resolve the intermittent exit.
-- **Group and shortcut lists do not render their items.** Groups are created,
-  selected, and written to `settings-v1.json` correctly, and the Add app button
-  enables as expected, but neither `ListView` draws its rows. Moving the
-  bindings from `x:Bind` to code-behind `ItemsSource` assignment in the `Loaded`
-  handler did not resolve it.
-- **The launcher can be hard to bring back on screen.** Hiding on focus loss is
-  intended, but repeated taskbar activations do not always re-show the window.
+Groups and shortcuts are rendered with explicit `ItemsRepeater` button items
+instead of recycled `ListView`/`GridView` containers. The controls support
+keyboard focus directly and keep selection state in the view models. The package
+and list behavior still require the interactive Windows checks linked below.
 
-Configuration validation, persistence, corruption recovery, placement math, and
-launch classification are covered by 70 passing unit tests and are unaffected by
-the issues above.
+Configuration, persistence, recovery, placement, launch classification, target
+editing, and activation synchronization are covered by the unit-test suite.
 
-## Verifying a build
+## CI and verification
 
-Automated checks run anywhere:
+Windows CI runs the Release x64 restore, build, and unit-test project for pull
+requests to `main`, pushes to `main`, and manual dispatches. It uses Windows 2025
+with .NET 10 x64, cancels superseded runs, uploads build/test diagnostics for
+seven days, and uses a read-only GitHub token. Release builds are self-contained
+so the trimming-enabled WinUI app has the runtime pack needed for ReadyToRun.
+
+Run the same automated checks locally:
 
 ```powershell
-dotnet build .\GroupsOnTaskbar.sln -c Release
-dotnet test .\GroupsOnTaskbar.sln -c Release --no-build
+dotnet restore .\GroupsOnTaskbar.sln -p:Configuration=Release -p:Platform=x64
+dotnet build .\GroupsOnTaskbar.sln -c Release --no-restore -p:Platform=x64
+dotnet test .\tests\GroupsOnTaskbar.Tests\GroupsOnTaskbar.Tests.csproj -c Release --no-build --no-restore
 ```
 
 Interactive checks that need Developer Mode and an installed package are listed
 in [docs/manual-acceptance.md](docs/manual-acceptance.md).
+
+CI does not sign or publish MSIX packages, enable Developer Mode, create or trust
+certificates, or register, install, and launch the app. Those desktop and
+release checks remain manual.
+
+## Prepare and publish the development release
+
+The checked-in manifest version is the release package version with the fourth
+segment added. For the current `0.1.0.0` manifest, create verified assets with:
+
+```powershell
+.\scripts\New-ReleaseArtifacts.ps1 -Version 0.1.0
+```
+
+The script verifies the manifest version, creates the signed MSIX and public
+certificate, and writes SHA-256 checksums under `artifacts\release`. A
+development release uses the self-signed local certificate documented above, so
+mark it as a prerelease and do not describe it as a Microsoft Store or
+production-signed package.
+
+After the intended commit is pushed and its `v0.1.0` tag exists, publish the
+verified files with GitHub CLI:
+
+```powershell
+gh release create v0.1.0 `
+  .\artifacts\package\TaskbarGroups_0.1.0.0_x64.msix `
+  .\artifacts\package\TaskbarGroupsDevelopment.cer `
+  .\artifacts\release\SHA256SUMS.txt `
+  --verify-tag `
+  --prerelease `
+  --title "Taskbar Groups 0.1.0 (development build)" `
+  --generate-notes
+```
 
 ## Configuration and logs
 

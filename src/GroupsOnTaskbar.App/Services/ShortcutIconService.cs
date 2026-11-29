@@ -12,6 +12,7 @@ public sealed class ShortcutIconService(string localFolderPath, IAppLogger logge
 {
     private readonly string _iconCacheFolderPath = Path.Combine(localFolderPath, "IconCache");
     private readonly IAppLogger _logger = logger;
+    private readonly SemaphoreSlim _loadGate = new(1, 1);
 
     public async Task<BitmapImage?> GetIconAsync(
         string path,
@@ -21,6 +22,7 @@ public sealed class ShortcutIconService(string localFolderPath, IAppLogger logge
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         var cachePath = Path.Combine(_iconCacheFolderPath, IconCacheKey.Create(path, lastWriteUtc));
+        await _loadGate.WaitAsync(cancellationToken);
 
         try
         {
@@ -78,10 +80,19 @@ public sealed class ShortcutIconService(string localFolderPath, IAppLogger logge
             await _logger.WriteAsync(nameof(ShortcutIconService), exception, cancellationToken);
             return null;
         }
+        catch (IOException exception)
+        {
+            await _logger.WriteAsync(nameof(ShortcutIconService), exception, cancellationToken);
+            return null;
+        }
         catch (COMException exception)
         {
             await _logger.WriteAsync(nameof(ShortcutIconService), exception, cancellationToken);
             return null;
+        }
+        finally
+        {
+            _loadGate.Release();
         }
     }
 

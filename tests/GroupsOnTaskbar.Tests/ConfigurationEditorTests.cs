@@ -124,6 +124,32 @@ public sealed class ConfigurationEditorTests
     }
 
     [Fact]
+    public void UpdateShortcut_WhenTargetIsUnavailable_AllowsRenameButRejectsAReplacementThatIsMissing()
+    {
+        var groupId = Guid.NewGuid();
+        var shortcutId = Guid.NewGuid();
+        var configuration = new LauncherConfiguration(
+            LauncherConfiguration.CurrentSchemaVersion,
+            [CreateGroup(
+                groupId,
+                "Utilities",
+                0,
+                CreateShortcut(shortcutId, "Tool A", @"C:\Missing\ToolA.exe", 0))]);
+        var editor = new ConfigurationEditor(configuration, _ => false);
+
+        editor.UpdateShortcut(groupId, shortcutId, "Tool A renamed", @"C:\Missing\ToolA.exe");
+
+        var renamedShortcut = Assert.Single(editor.Snapshot.Groups[0].Shortcuts);
+        Assert.Equal("Tool A renamed", renamedShortcut.DisplayName);
+        Assert.Equal(Path.GetFullPath(@"C:\Missing\ToolA.exe"), renamedShortcut.TargetPath);
+
+        var missingReplacement = Assert.Throws<ArgumentException>(() =>
+            editor.UpdateShortcut(groupId, shortcutId, "Tool A", @"C:\Missing\Replacement.exe"));
+
+        Assert.Contains("The selected target does not exist.", missingReplacement.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MoveShortcut_ReordersAndBoundaryMoveIsNoOp()
     {
         var groupId = Guid.NewGuid();

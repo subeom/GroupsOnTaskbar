@@ -99,6 +99,8 @@ public sealed class SettingsViewModel : ObservableObject
 
     public bool CanApplyShortcutName => SelectedShortcut is not null && !string.IsNullOrWhiteSpace(ShortcutDisplayNameInput);
 
+    public bool CanChangeShortcutTarget => SelectedShortcut is not null;
+
     public bool CanDeleteShortcut => SelectedShortcut is not null;
 
     public bool CanMoveShortcutUp => SelectedShortcut is not null && SelectedShortcut.SortOrder > 0;
@@ -232,6 +234,28 @@ public sealed class SettingsViewModel : ObservableObject
         ReloadFromSession(SelectedGroup.Id, null);
     }
 
+    public void ChangeShortcutTarget(string targetPath)
+    {
+        if (SelectedGroup is null || SelectedShortcut is null)
+        {
+            SetSelectionError("Select an app before changing its target.");
+            return;
+        }
+
+        if (!_session.UpdateShortcut(
+                SelectedGroup.Id,
+                SelectedShortcut.Id,
+                ShortcutDisplayNameInput,
+                targetPath))
+        {
+            SyncSessionError();
+            return;
+        }
+
+        SyncSessionError();
+        ReloadFromSession(SelectedGroup.Id, SelectedShortcut.Id);
+    }
+
     public void MoveSelectedShortcut(int offset)
     {
         if (SelectedGroup is null || SelectedShortcut is null)
@@ -274,6 +298,25 @@ public sealed class SettingsViewModel : ObservableObject
         ErrorMessage = message;
     }
 
+    public void SelectShortcut(Guid shortcutId)
+    {
+        foreach (var group in _session.Snapshot.Groups)
+        {
+            if (group.Shortcuts.Any(shortcut => shortcut.Id == shortcutId))
+            {
+                if (SelectedGroup?.Id == group.Id && SelectedShortcut?.Id == shortcutId)
+                {
+                    return;
+                }
+
+                ReloadFromSession(group.Id, shortcutId);
+                return;
+            }
+        }
+
+        SetSelectionError("The shortcut is no longer in the current settings.");
+    }
+
     private void ReloadFromSession(Guid? preferredGroupId = null, Guid? preferredShortcutId = null)
     {
         var snapshot = _session.Snapshot;
@@ -291,7 +334,20 @@ public sealed class SettingsViewModel : ObservableObject
 
     private void SetSelectedGroup(SettingsGroupItemViewModel? group, Guid? preferredShortcutId)
     {
-        SetProperty(ref _selectedGroup, group, nameof(SelectedGroup));
+        var previousGroup = _selectedGroup;
+        if (SetProperty(ref _selectedGroup, group, nameof(SelectedGroup)))
+        {
+            if (previousGroup is not null)
+            {
+                previousGroup.IsSelected = false;
+            }
+
+            if (group is not null)
+            {
+                group.IsSelected = true;
+            }
+        }
+
         GroupNameInput = group?.Name ?? string.Empty;
 
         var shortcuts = _session.Snapshot.Groups
@@ -318,7 +374,20 @@ public sealed class SettingsViewModel : ObservableObject
 
     private void SetSelectedShortcut(SettingsShortcutItemViewModel? shortcut)
     {
-        SetProperty(ref _selectedShortcut, shortcut, nameof(SelectedShortcut));
+        var previousShortcut = _selectedShortcut;
+        if (SetProperty(ref _selectedShortcut, shortcut, nameof(SelectedShortcut)))
+        {
+            if (previousShortcut is not null)
+            {
+                previousShortcut.IsSelected = false;
+            }
+
+            if (shortcut is not null)
+            {
+                shortcut.IsSelected = true;
+            }
+        }
+
         ShortcutDisplayNameInput = shortcut?.DisplayName ?? string.Empty;
         SelectedShortcutTargetPath = shortcut?.TargetPath ?? string.Empty;
         RaiseShortcutCommandStateChanged();
@@ -346,6 +415,7 @@ public sealed class SettingsViewModel : ObservableObject
     private void RaiseShortcutCommandStateChanged()
     {
         OnPropertyChanged(nameof(CanApplyShortcutName));
+        OnPropertyChanged(nameof(CanChangeShortcutTarget));
         OnPropertyChanged(nameof(CanDeleteShortcut));
         OnPropertyChanged(nameof(CanMoveShortcutUp));
         OnPropertyChanged(nameof(CanMoveShortcutDown));
@@ -363,8 +433,10 @@ public sealed class SettingsViewModel : ObservableObject
     }
 }
 
-public sealed class SettingsGroupItemViewModel(Guid id, string name, int sortOrder)
+public sealed class SettingsGroupItemViewModel(Guid id, string name, int sortOrder) : ObservableObject
 {
+    private bool _isSelected;
+
     public Guid Id { get; } = id;
 
     public string Name { get; } = name;
@@ -372,6 +444,21 @@ public sealed class SettingsGroupItemViewModel(Guid id, string name, int sortOrd
     public int SortOrder { get; } = sortOrder;
 
     public string AccessibleName => $"{Name} group";
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value))
+            {
+                OnPropertyChanged(nameof(SelectionIndicatorVisibility));
+            }
+        }
+    }
+
+    public Visibility SelectionIndicatorVisibility =>
+        IsSelected ? Visibility.Visible : Visibility.Collapsed;
 }
 
 public sealed class SettingsShortcutItemViewModel(
@@ -379,8 +466,10 @@ public sealed class SettingsShortcutItemViewModel(
     string displayName,
     string targetPath,
     int sortOrder,
-    bool isAvailable)
+    bool isAvailable) : ObservableObject
 {
+    private bool _isSelected;
+
     public Guid Id { get; } = id;
 
     public string DisplayName { get; } = displayName;
@@ -400,4 +489,19 @@ public sealed class SettingsShortcutItemViewModel(
     public string AvailabilityText => IsAvailable ? string.Empty : "Target unavailable";
 
     public Visibility AvailabilityVisibility => IsAvailable ? Visibility.Collapsed : Visibility.Visible;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value))
+            {
+                OnPropertyChanged(nameof(SelectionIndicatorVisibility));
+            }
+        }
+    }
+
+    public Visibility SelectionIndicatorVisibility =>
+        IsSelected ? Visibility.Visible : Visibility.Collapsed;
 }

@@ -25,7 +25,7 @@ public sealed class SettingsWindowController
         _applySavedConfigurationAsync = applySavedConfigurationAsync ?? throw new ArgumentNullException(nameof(applySavedConfigurationAsync));
     }
 
-    public void Open()
+    public void Open(Guid? shortcutId = null)
     {
         _launcherWindowController.SuppressDeactivationHide = true;
 
@@ -35,12 +35,23 @@ public sealed class SettingsWindowController
 
             if (_settingsWindow is not null)
             {
+                if (shortcutId is Guid selectedShortcutId)
+                {
+                    _settingsWindow.ViewModel.SelectShortcut(selectedShortcutId);
+                }
+
                 _settingsWindow.Activate();
                 return;
             }
 
             var session = new SettingsSession(_getCurrentConfiguration(), _groupStore);
-            var window = new SettingsWindow(new SettingsViewModel(session));
+            var viewModel = new SettingsViewModel(session);
+            if (shortcutId is Guid requestedShortcutId)
+            {
+                viewModel.SelectShortcut(requestedShortcutId);
+            }
+
+            var window = new SettingsWindow(viewModel);
             window.SaveCompleted += OnSaveCompleted;
             window.CancelRequested += OnCancelRequested;
             window.Closed += (_, _) => OnWindowClosed(window);
@@ -61,8 +72,16 @@ public sealed class SettingsWindowController
             return;
         }
 
-        await _applySavedConfigurationAsync(e.Configuration);
-        window.Close();
+        try
+        {
+            await _applySavedConfigurationAsync(e.Configuration);
+            window.Close();
+        }
+        catch (Exception exception)
+        {
+            window.ViewModel.SetErrorMessage(
+                $"Settings were saved, but the launcher could not refresh. {exception.Message}");
+        }
     }
 
     private void OnCancelRequested(object? sender, EventArgs e)

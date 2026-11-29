@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using GroupsOnTaskbar.App.Interop;
+using GroupsOnTaskbar.App.ViewModels;
 using GroupsOnTaskbar.Core.Launch;
 using GroupsOnTaskbar.Core.Placement;
 using GroupsOnTaskbar_App;
@@ -16,19 +18,23 @@ public sealed class LauncherWindowController
     private const int LogicalWindowWidth = 560;
     private const int LogicalWindowHeight = 460;
     private const int LogicalLauncherGap = 8;
+    private const int EdgeFallbackPixels = 24;
+    private static readonly TimeSpan DeactivationHideDelay = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan TaskbarDeactivationHideDelay = TimeSpan.FromSeconds(1);
 
     private readonly MainWindow _window;
     private readonly AppWindow _appWindow;
     private readonly ContentControl _rootHost;
     private readonly IAppLaunchService _appLaunchService;
-    private readonly Action? _settingsRequestHandler;
+    private readonly Action<Guid?>? _settingsRequestHandler;
 
     private bool _isVisible;
+    private CancellationTokenSource? _pendingDeactivationHide;
 
     public LauncherWindowController(
         MainWindow window,
         IAppLaunchService appLaunchService,
-        Action? settingsRequestHandler = null)
+        Action<Guid?>? settingsRequestHandler = null)
     {
         _window = window;
         _appWindow = window.AppWindow;
@@ -41,6 +47,11 @@ public sealed class LauncherWindowController
     }
 
     public bool SuppressDeactivationHide { get; set; }
+
+    public void PrepareForActivation()
+    {
+        CancelPendingDeactivationHide();
+    }
 
     public void Toggle()
     {
@@ -55,6 +66,7 @@ public sealed class LauncherWindowController
 
     public void Hide()
     {
+        CancelPendingDeactivationHide();
         _appWindow.Hide();
         _isVisible = false;
     }
@@ -84,6 +96,7 @@ public sealed class LauncherWindowController
     {
         _window.Activated += OnWindowActivated;
         _window.ShortcutInvoked += OnShortcutInvoked;
+        _window.ShortcutManagementRequested += OnShortcutManagementRequested;
         _window.SettingsRequested += OnSettingsRequested;
         _window.ExitRequested += OnExitRequested;
         _rootHost.KeyDown += OnRootHostKeyDown;
@@ -92,6 +105,7 @@ public sealed class LauncherWindowController
 
     private void ShowAdjacentToTaskbar()
     {
+        CancelPendingDeactivationHide();
         var cursor = NativeMethods.GetCursorPosition();
         var displayArea = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
         var monitor = ToScreenRect(displayArea.OuterBounds);
@@ -116,16 +130,92 @@ public sealed class LauncherWindowController
         _isVisible = true;
     }
 
-    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    private async void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
-        if (args.WindowActivationState == WindowActivationState.Deactivated && !SuppressDeactivationHide)
+        if (args.WindowActivationState != WindowActivationState.Deactivated)
         {
-            Hide();
+            CancelPendingDeactivationHide();
+            return;
+        }
+
+        if (SuppressDeactivationHide)
+        {
+            return;
+        }
+
+        CancelPendingDeactivationHide();
+        var cancellation = new CancellationTokenSource();
+        _pendingDeactivationHide = cancellation;
+
+        try
+        {
+            var hideDelay = IsPointerInTaskbarArea()
+                ? TaskbarDeactivationHideDelay
+                : DeactivationHideDelay;
+            await Task.Delay(hideDelay, cancellation.Token);
+            if (_isVisible && !SuppressDeactivationHide)
+            {
+                Hide();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_pendingDeactivationHide, cancellation))
+            {
+                _pendingDeactivationHide = null;
+            }
+
+            cancellation.Dispose();
+        }
+    }
+
+    private void CancelPendingDeactivationHide()
+    {
+        _pendingDeactivationHide?.Cancel();
+        _pendingDeactivationHide = null;
+    }
+
+    private static bool IsPointerInTaskbarArea()
+    {
+        try
+        {
+            var cursor = NativeMethods.GetCursorPosition();
+            var displayArea = DisplayArea.GetFromPoint(cursor, DisplayAreaFallback.Nearest);
+            var monitor = displayArea.OuterBounds;
+            var workArea = displayArea.WorkArea;
+
+            if (cursor.X < workArea.X
+                || cursor.Y < workArea.Y
+                || cursor.X >= workArea.X + workArea.Width
+                || cursor.Y >= workArea.Y + workArea.Height)
+            {
+                return true;
+            }
+
+            return monitor.Width == workArea.Width
+                && monitor.Height == workArea.Height
+                && (cursor.X < monitor.X + EdgeFallbackPixels
+                    || cursor.Y < monitor.Y + EdgeFallbackPixels
+                    || cursor.X >= monitor.X + monitor.Width - EdgeFallbackPixels
+                    || cursor.Y >= monitor.Y + monitor.Height - EdgeFallbackPixels);
+        }
+        catch (Win32Exception)
+        {
+            return false;
         }
     }
 
     private void OnShortcutInvoked(object? sender, ShortcutInvokedEventArgs e)
     {
+        if (!e.Shortcut.IsAvailable)
+        {
+            ShowUnavailableShortcutStatus(e.Shortcut);
+            return;
+        }
+
         var result = _appLaunchService.Launch(e.Shortcut.TargetPath);
         if (result.Status == LaunchStatus.Started)
         {
@@ -137,12 +227,27 @@ public sealed class LauncherWindowController
         _window.ShowStatus(
             "Launch failed",
             result.UserMessage ?? "Windows could not start this shortcut.",
-            MapSeverity(result.Status));
+            MapSeverity(result.Status),
+            result.Status == LaunchStatus.TargetMissing ? e.Shortcut : null);
     }
 
     private void OnSettingsRequested(object? sender, EventArgs e)
     {
-        _settingsRequestHandler?.Invoke();
+        _settingsRequestHandler?.Invoke(null);
+    }
+
+    private void OnShortcutManagementRequested(object? sender, ShortcutInvokedEventArgs e)
+    {
+        _settingsRequestHandler?.Invoke(e.Shortcut.Id);
+    }
+
+    private void ShowUnavailableShortcutStatus(ShortcutViewModel shortcut)
+    {
+        _window.ShowStatus(
+            "Target unavailable",
+            "This shortcut's target no longer exists. Choose a replacement file or remove the shortcut in Settings.",
+            InfoBarSeverity.Warning,
+            shortcut);
     }
 
     private static void OnExitRequested(object? sender, EventArgs e)

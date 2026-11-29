@@ -92,11 +92,13 @@ public sealed class ConfigurationEditor
             ConfigurationValidator.MaximumShortcutNameLength,
             nameof(displayName),
             "shortcut");
+        var existingTargetPath = _groups[groupIndex].Shortcuts[shortcutIndex].TargetPath;
         var normalizedTargetPath = ValidateAndNormalizeTargetPath(
             targetPath,
             _groups[groupIndex].Shortcuts
                 .Where(shortcut => shortcut.Id != shortcutId)
-                .Select(shortcut => shortcut.TargetPath));
+                .Select(shortcut => shortcut.TargetPath),
+            requireExistingTarget: !AreEquivalentPaths(existingTargetPath, targetPath));
 
         var updatedGroups = CloneGroups(_groups);
         var updatedShortcuts = NormalizeShortcuts(updatedGroups[groupIndex].Shortcuts);
@@ -144,9 +146,15 @@ public sealed class ConfigurationEditor
         _groups = NormalizeGroups(updatedGroups);
     }
 
-    private string ValidateAndNormalizeTargetPath(string targetPath, IEnumerable<string> existingPaths)
+    private string ValidateAndNormalizeTargetPath(
+        string targetPath,
+        IEnumerable<string> existingPaths,
+        bool requireExistingTarget = true)
     {
-        var issues = ShortcutTargetValidator.ValidateForAdd(targetPath, existingPaths, _fileExists);
+        var issues = ShortcutTargetValidator.ValidateForAdd(
+            targetPath,
+            existingPaths,
+            requireExistingTarget ? _fileExists : _ => true);
         if (issues.Count > 0)
         {
             throw new ArgumentException(
@@ -155,6 +163,21 @@ public sealed class ConfigurationEditor
         }
 
         return Path.GetFullPath(targetPath);
+    }
+
+    private static bool AreEquivalentPaths(string firstPath, string secondPath)
+    {
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(firstPath),
+                Path.GetFullPath(secondPath),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static string ValidateAndTrimName(string value, int maximumLength, string paramName, string label)

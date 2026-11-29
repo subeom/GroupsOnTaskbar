@@ -18,9 +18,20 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
         get => _selectedGroup;
         set
         {
+            var previousGroup = _selectedGroup;
             if (!SetProperty(ref _selectedGroup, value))
             {
                 return;
+            }
+
+            if (previousGroup is not null)
+            {
+                previousGroup.IsSelected = false;
+            }
+
+            if (value is not null)
+            {
+                value.IsSelected = true;
             }
 
             OnPropertyChanged(nameof(HasShortcuts));
@@ -32,6 +43,16 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
     public bool HasShortcuts => SelectedGroup?.Shortcuts.Count > 0;
 
     public bool HasNoShortcuts => !HasShortcuts;
+
+    public bool HasGroups => Groups.Count > 0;
+
+    public string EmptyStateTitle => HasGroups
+        ? "No apps in this group"
+        : "Create your first group";
+
+    public string EmptyStateMessage => HasGroups
+        ? "Open Settings to add apps to this group."
+        : "Open Settings to create a group and add apps.";
 
     public ObservableCollection<ShortcutViewModel> VisibleShortcuts => SelectedGroup?.Shortcuts ?? EmptyShortcuts;
 
@@ -56,6 +77,9 @@ public sealed class LauncherViewModel(ShortcutIconService shortcutIconService) :
             Groups.Add(groupViewModel);
         }
 
+        OnPropertyChanged(nameof(HasGroups));
+        OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateMessage));
         SelectedGroup = Groups.FirstOrDefault(group => group.Id == presentation.SelectedGroupId);
 
         var iconTasks = groupViewModels

@@ -1,9 +1,13 @@
 using System.Collections.ObjectModel;
 
+using Microsoft.UI.Xaml;
+
 namespace GroupsOnTaskbar.App.ViewModels;
 
 public sealed class GroupViewModel : ObservableObject
 {
+    private bool _isSelected;
+
     public GroupViewModel(Guid id, string name, IEnumerable<ShortcutViewModel> shortcuts)
     {
         Id = id;
@@ -20,4 +24,19 @@ public sealed class GroupViewModel : ObservableObject
     public string AccessibleName => $"{Name} group";
 
     public string AccessibleHelpText => $"{Shortcuts.Count} apps";
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value))
+            {
+                OnPropertyChanged(nameof(SelectionIndicatorVisibility));
+            }
+        }
+    }
+
+    public Visibility SelectionIndicatorVisibility =>
+        IsSelected ? Visibility.Visible : Visibility.Collapsed;
 }

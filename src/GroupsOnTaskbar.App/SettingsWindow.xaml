@@ -65,22 +65,42 @@
                         Style="{ThemeResource BodyStrongTextBlockStyle}"
                         Text="Groups" />
 
-                    <ListView
-                        x:Name="GroupsListView"
-                        Grid.Row="1"
-                        AutomationProperties.AutomationId="GroupsListView"
-                        AutomationProperties.Name="Launcher groups"
-                        SelectionChanged="OnGroupsListViewSelectionChanged"
-                        SelectionMode="Single">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="viewModels:SettingsGroupItemViewModel">
-                                <TextBlock
-                                    AutomationProperties.Name="{x:Bind AccessibleName}"
-                                    Text="{x:Bind Name}"
-                                    TextTrimming="CharacterEllipsis" />
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
+                    <ScrollViewer Grid.Row="1">
+                        <ItemsRepeater
+                            x:Name="GroupsRepeater"
+                            AutomationProperties.AutomationId="GroupsListView"
+                            AutomationProperties.Name="Launcher groups">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Vertical" Spacing="4" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate x:DataType="viewModels:SettingsGroupItemViewModel">
+                                    <Button
+                                        Padding="10,8"
+                                        AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}"
+                                        Click="OnGroupItemButtonClick"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Stretch">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <SymbolIcon
+                                                Grid.Column="0"
+                                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                Symbol="Accept"
+                                                Visibility="{x:Bind SelectionIndicatorVisibility, Mode=OneWay}" />
+                                            <TextBlock
+                                                Grid.Column="1"
+                                                Text="{x:Bind Name, Mode=OneWay}"
+                                                TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                    </ScrollViewer>
 
                     <TextBox
                         x:Name="GroupNameTextBox"
@@ -168,45 +188,65 @@
                         Text="Apps in this group" />
 
                     <Grid Grid.Row="1">
-                        <ListView
-                            x:Name="ShortcutsListView"
-                            AutomationProperties.AutomationId="ShortcutsListView"
-                            AutomationProperties.Name="Group shortcuts"
-                            SelectionChanged="OnShortcutsListViewSelectionChanged"
-                            SelectionMode="Single">
-                            <ListView.ItemTemplate>
-                                <DataTemplate x:DataType="viewModels:SettingsShortcutItemViewModel">
-                                    <StackPanel
-                                        AutomationProperties.HelpText="{x:Bind TargetPathHelpText}"
-                                        AutomationProperties.Name="{x:Bind AccessibleName}"
-                                        Spacing="2">
-                                        <TextBlock
-                                            Style="{ThemeResource BodyStrongTextBlockStyle}"
-                                            Text="{x:Bind DisplayName}"
-                                            TextTrimming="CharacterEllipsis" />
-                                        <TextBlock
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Style="{ThemeResource CaptionTextBlockStyle}"
-                                            Text="{x:Bind TargetPath}"
-                                            TextTrimming="CharacterEllipsis" />
-                                        <StackPanel
-                                            Orientation="Horizontal"
-                                            Spacing="4"
-                                            Visibility="{x:Bind AvailabilityVisibility}">
-                                            <FontIcon
-                                                AutomationProperties.AccessibilityView="Raw"
-                                                FontSize="12"
-                                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                                Glyph="&#xE7BA;" />
-                                            <TextBlock
-                                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                                Style="{ThemeResource CaptionTextBlockStyle}"
-                                                Text="{x:Bind AvailabilityText}" />
-                                        </StackPanel>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
+                        <ScrollViewer>
+                            <ItemsRepeater
+                                x:Name="ShortcutsRepeater"
+                                AutomationProperties.AutomationId="ShortcutsListView"
+                                AutomationProperties.Name="Group shortcuts">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Orientation="Vertical" Spacing="4" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="viewModels:SettingsShortcutItemViewModel">
+                                        <Button
+                                            Padding="10,8"
+                                            AutomationProperties.HelpText="{x:Bind TargetPathHelpText, Mode=OneWay}"
+                                            AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}"
+                                            Click="OnShortcutItemButtonClick"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Stretch">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <SymbolIcon
+                                                    Grid.Column="0"
+                                                    VerticalAlignment="Center"
+                                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                    Symbol="Accept"
+                                                    Visibility="{x:Bind SelectionIndicatorVisibility, Mode=OneWay}" />
+                                                <StackPanel Grid.Column="1" Spacing="2">
+                                                    <TextBlock
+                                                        Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                                        Text="{x:Bind DisplayName, Mode=OneWay}"
+                                                        TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                        Style="{ThemeResource CaptionTextBlockStyle}"
+                                                        Text="{x:Bind TargetPath, Mode=OneWay}"
+                                                        TextTrimming="CharacterEllipsis" />
+                                                    <StackPanel
+                                                        Orientation="Horizontal"
+                                                        Spacing="4"
+                                                        Visibility="{x:Bind AvailabilityVisibility, Mode=OneWay}">
+                                                        <FontIcon
+                                                            AutomationProperties.AccessibilityView="Raw"
+                                                            FontSize="12"
+                                                            Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                                            Glyph="&#xE7BA;" />
+                                                        <TextBlock
+                                                            Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                                            Style="{ThemeResource CaptionTextBlockStyle}"
+                                                            Text="{x:Bind AvailabilityText, Mode=OneWay}" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+                        </ScrollViewer>
 
                         <StackPanel
                             HorizontalAlignment="Center"
@@ -268,6 +308,15 @@
                             IsEnabled="{x:Bind ViewModel.CanApplyShortcutName, Mode=OneWay}"
                             ToolTipService.ToolTip="Rename the selected app">
                             <FontIcon FontSize="14" Glyph="&#xE8AC;" />
+                        </Button>
+
+                        <Button
+                            AutomationProperties.AutomationId="ChangeShortcutTargetButton"
+                            AutomationProperties.Name="Change selected shortcut target"
+                            Click="OnChangeShortcutTargetButtonClick"
+                            IsEnabled="{x:Bind ViewModel.CanChangeShortcutTarget, Mode=OneWay}"
+                            ToolTipService.ToolTip="Choose a replacement .exe or .lnk">
+                            <FontIcon FontSize="14" Glyph="&#xE8B7;" />
                         </Button>
 
                         <Button

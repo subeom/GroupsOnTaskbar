@@ -11,9 +11,12 @@ $minimumExpiration = (Get-Date).AddDays(30)
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $artifactRoot = Join-Path $repoRoot 'artifacts\package'
 $project = Join-Path $repoRoot 'src\GroupsOnTaskbar.App\GroupsOnTaskbar.App.csproj'
+$manifestPath = Join-Path $repoRoot 'src\GroupsOnTaskbar.App\Package.appxmanifest'
 $releaseRoot = Join-Path $repoRoot 'src\GroupsOnTaskbar.App\bin\Release'
 $appPackagesRoot = Join-Path $repoRoot 'src\GroupsOnTaskbar.App\AppPackages'
-$outputPackage = Join-Path $artifactRoot 'TaskbarGroups_0.1.0.0_x64.msix'
+[xml] $manifest = Get-Content -LiteralPath $manifestPath -Raw
+$packageVersion = $manifest.Package.Identity.Version
+$outputPackage = Join-Path $artifactRoot "TaskbarGroups_${packageVersion}_x64.msix"
 $cerPath = Join-Path $artifactRoot 'TaskbarGroupsDevelopment.cer'
 
 function Test-DevelopmentCertificate {
@@ -165,7 +168,6 @@ Export-Certificate -Cert $certificate -FilePath $cerPath -Force | Out-Null
 
 $publicCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cerPath)
 Ensure-CertificateInStore -StoreName ([System.Security.Cryptography.X509Certificates.StoreName]::TrustedPeople) -Certificate $publicCertificate
-Ensure-CertificateInStore -StoreName ([System.Security.Cryptography.X509Certificates.StoreName]::Root) -Certificate $publicCertificate
 
 # Windows validates MSIX signatures against machine-scoped trust, so CurrentUser
 # trust alone is not enough for Add-AppxPackage to succeed.

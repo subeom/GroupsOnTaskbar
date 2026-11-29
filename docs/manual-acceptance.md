@@ -30,6 +30,9 @@ Windows 11 desktop.
 
 ## Taskbar behavior
 
+- [ ] Ten consecutive taskbar activations start without a crash and alternate
+      the launcher between visible and hidden without opening another taskbar
+      button or process.
 - [ ] Clicking the pin opens the launcher above the clicked taskbar location.
 - [ ] Clicking the pin again hides the launcher instead of opening a second one.
 - [ ] No second taskbar button appears while the launcher is visible.
@@ -39,11 +42,14 @@ Windows 11 desktop.
 ## Groups and launching
 
 - [ ] Two groups can be created, renamed, reordered, and deleted.
+- [ ] Every configured group and shortcut appears as a rendered, keyboard-
+      focusable control after reopening the launcher and Settings ten times.
 - [ ] One `.exe` and one `.lnk` shortcut can be added to each group.
 - [ ] Shortcuts can be reordered and removed.
 - [ ] Launching a valid shortcut starts the app and then hides the launcher.
 - [ ] A renamed or deleted target shows an unavailable state with Edit/Remove
-      actions and does not hide the launcher.
+      actions; opening the action selects the shortcut in Settings, allows a
+      replacement target, and does not hide the launcher until Settings opens.
 - [ ] Configuration survives restarting the app and signing out and back in.
 
 ## Display and accessibility

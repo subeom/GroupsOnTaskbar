@@ -23,6 +23,7 @@ public partial class App : Application
     private StartupConfigurationLoader? _startupConfigurationLoader;
     private IAppLogger? _logger;
     private bool _isActivationHandlerRegistered;
+    private readonly SemaphoreSlim _activationGate = new(1, 1);
     private LauncherConfiguration _currentConfiguration = LauncherConfiguration.Empty;
 
     public App()
@@ -68,7 +69,7 @@ public partial class App : Application
         _launcherWindowController = new LauncherWindowController(
             _mainWindow,
             launchService,
-            () => _settingsWindowController?.Open());
+            shortcutId => _settingsWindowController?.Open(shortcutId));
         _settingsWindowController = new SettingsWindowController(
             _launcherWindowController,
             _groupStore,
@@ -92,13 +93,35 @@ public partial class App : Application
 
     private async Task ToggleLauncherAsync()
     {
-        await EnsureLauncherWindowAsync();
-        if (!await LoadLauncherConfigurationAsync())
-        {
-            return;
-        }
+        await _activationGate.WaitAsync();
 
-        _launcherWindowController!.Toggle();
+        try
+        {
+            await EnsureLauncherWindowAsync();
+            _launcherWindowController!.PrepareForActivation();
+            if (!await LoadLauncherConfigurationAsync())
+            {
+                return;
+            }
+
+            _launcherWindowController.Toggle();
+        }
+        catch (Exception exception)
+        {
+            if (_logger is not null)
+            {
+                await _logger.WriteAsync(nameof(App), exception);
+            }
+
+            _mainWindow?.ShowStatus(
+                "Launcher could not update",
+                "Taskbar Groups could not process the latest activation. Try the taskbar button again.",
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
+        }
+        finally
+        {
+            _activationGate.Release();
+        }
     }
 
     private async Task<bool> LoadLauncherConfigurationAsync(LauncherConfiguration? configuration = null)
@@ -172,8 +195,24 @@ public partial class App : Application
             () => LauncherPresentationBuilder.Create(configuration, previousSelectedGroupId),
             CancellationToken.None);
 
-        await _launcherViewModel.LoadAsync(presentation);
+        var iconLoadTask = _launcherViewModel.LoadAsync(presentation);
+        _ = ObserveIconLoadAsync(iconLoadTask);
         return true;
+    }
+
+    private async Task ObserveIconLoadAsync(Task iconLoadTask)
+    {
+        try
+        {
+            await iconLoadTask;
+        }
+        catch (Exception exception)
+        {
+            if (_logger is not null)
+            {
+                await _logger.WriteAsync(nameof(App), exception);
+            }
+        }
     }
 
     private async Task<StartupConfigurationRecoveryResult> ShowCorruptSettingsDialogAsync(

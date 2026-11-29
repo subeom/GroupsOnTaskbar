@@ -7,13 +7,19 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
-        WinRT.ComWrappersSupport.InitializeComWrappers();
-
-        if (ActivationCoordinator.RedirectToMainInstance())
+        try
         {
-            return;
-        }
+            if (ActivationCoordinator.RedirectToMainInstance())
+            {
+                return;
+            }
 
-        XamlGeneratedProgram.XamlGeneratedMain();
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            XamlGeneratedProgram.XamlGeneratedMain();
+        }
+        finally
+        {
+            ActivationCoordinator.Shutdown();
+        }
     }
 }
