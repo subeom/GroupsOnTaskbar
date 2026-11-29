@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace GroupsOnTaskbar.Core.Logging;
 
@@ -28,7 +29,7 @@ public sealed class LocalFileLogger(string localDataRoot) : IAppLogger
                 category,
                 exception.GetType().FullName ?? exception.GetType().Name,
                 exception.HResult,
-                exception.Message),
+                FormatExceptionDetails(exception)),
             cancellationToken);
     }
 
@@ -104,6 +105,23 @@ public sealed class LocalFileLogger(string localDataRoot) : IAppLogger
         return LooksLikeSerializedJson(sanitizedMessage)
             ? "[redacted-json]"
             : sanitizedMessage;
+    }
+
+    private static string FormatExceptionDetails(Exception exception)
+    {
+        var frames = (exception.StackTrace ?? string.Empty)
+            .Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .Select(frame => Regex.Replace(
+                frame.Trim(),
+                @"\s+in\s+.+?:line\s+\d+\s*$",
+                string.Empty,
+                RegexOptions.CultureInvariant))
+            .Take(12);
+
+        var stackText = string.Join(" <- ", frames);
+        return string.IsNullOrEmpty(stackText)
+            ? exception.Message
+            : $"{exception.Message} Stack: {stackText}";
     }
 
     private static bool LooksLikeSerializedJson(string value)

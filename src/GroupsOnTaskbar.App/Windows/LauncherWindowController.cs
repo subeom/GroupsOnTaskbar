@@ -51,6 +51,8 @@ public sealed class LauncherWindowController
 
     public bool SuppressDeactivationHide { get; set; }
 
+    public bool IsWindowVisible => NativeMethods.IsWindowVisible(_windowHandle);
+
     public void PrepareForActivation()
     {
         CancelPendingDeactivationHide();
@@ -58,7 +60,7 @@ public sealed class LauncherWindowController
 
     public void Toggle()
     {
-        if (_visibilityState.GetToggleAction(IsWindowVisible()) == LauncherToggleAction.Hide)
+        if (_visibilityState.GetToggleAction(IsWindowVisible) == LauncherToggleAction.Hide)
         {
             Hide();
             return;
@@ -141,7 +143,7 @@ public sealed class LauncherWindowController
             _window.Activate();
             _rootHost.Focus(FocusState.Programmatic);
 
-            if (!IsWindowVisible())
+            if (!IsWindowVisible)
             {
                 throw new InvalidOperationException(
                     "Windows did not make the Taskbar Groups launcher window visible.");
@@ -165,7 +167,7 @@ public sealed class LauncherWindowController
             return;
         }
 
-        if (!IsWindowVisible())
+        if (!IsWindowVisible)
         {
             _visibilityState.MarkHidden();
             return;
@@ -211,9 +213,6 @@ public sealed class LauncherWindowController
         _pendingDeactivationHide?.Cancel();
         _pendingDeactivationHide = null;
     }
-
-    private bool IsWindowVisible()
-        => NativeMethods.IsWindowVisible(_windowHandle);
 
     private static bool IsPointerInTaskbarArea()
     {

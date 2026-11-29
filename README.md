@@ -72,7 +72,7 @@ Skipping this step makes installation fail with `0x800B0109`
 Install the generated package for the current user:
 
 ```powershell
-Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.4.0_x64.msix
+Add-AppxPackage .\artifacts\package\TaskbarGroups_0.1.7.0_x64.msix
 ```
 
 ## Pin Taskbar Groups from Start
@@ -108,7 +108,8 @@ Windows CI runs the Release x64 restore, build, and unit-test project for pull
 requests to `main`, pushes to `main`, and manual dispatches. It uses Windows 2025
 with .NET 10 x64, cancels superseded runs, uploads build/test diagnostics for
 seven days, and uses a read-only GitHub token. Release builds are self-contained
-so the trimming-enabled WinUI app has the runtime pack needed for ReadyToRun.
+and keep WinUI projection metadata untrimmed so COM interop interfaces needed by
+the launcher remain available at runtime.
 
 Run the same automated checks locally:
 
@@ -128,10 +129,10 @@ release checks remain manual.
 ## Prepare and publish the development release
 
 The checked-in manifest version is the release package version with the fourth
-segment added. For the current `0.1.4.0` manifest, create verified assets with:
+segment added. For the current `0.1.7.0` manifest, create verified assets with:
 
 ```powershell
-.\scripts\New-ReleaseArtifacts.ps1 -Version 0.1.4
+.\scripts\New-ReleaseArtifacts.ps1 -Version 0.1.7
 ```
 
 The script verifies the manifest version, creates the signed MSIX and public
@@ -140,17 +141,17 @@ development release uses the self-signed local certificate documented above, so
 mark it as a prerelease and do not describe it as a Microsoft Store or
 production-signed package.
 
-After the intended commit is pushed and its `v0.1.4` tag exists, publish the
+After the intended commit is pushed and its `v0.1.7` tag exists, publish the
 verified files with GitHub CLI:
 
 ```powershell
-gh release create v0.1.4 `
-  .\artifacts\package\TaskbarGroups_0.1.4.0_x64.msix `
+gh release create v0.1.7 `
+  .\artifacts\package\TaskbarGroups_0.1.7.0_x64.msix `
   .\artifacts\package\TaskbarGroupsDevelopment.cer `
   .\artifacts\release\SHA256SUMS.txt `
   --verify-tag `
   --prerelease `
-  --title "Taskbar Groups 0.1.4 (development build)" `
+  --title "Taskbar Groups 0.1.7 (development build)" `
   --generate-notes
 ```
 

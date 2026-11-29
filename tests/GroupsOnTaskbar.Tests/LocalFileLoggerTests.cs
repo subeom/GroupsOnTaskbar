@@ -29,6 +29,30 @@ public sealed class LocalFileLoggerTests
     }
 
     [Fact]
+    public async Task WriteAsync_ExceptionIncludesMethodStackWithoutSourcePaths()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        var logger = new LocalFileLogger(temporaryDirectory.Path);
+
+        try
+        {
+            ThrowFromTestMethod();
+        }
+        catch (InvalidOperationException exception)
+        {
+            await logger.WriteAsync("Startup", exception);
+        }
+
+        var logPath = Path.Combine(temporaryDirectory.Path, "Logs", "taskbar-groups.log");
+        var contents = await File.ReadAllTextAsync(logPath);
+
+        Assert.Contains("Stack:", contents, StringComparison.Ordinal);
+        Assert.Contains(nameof(ThrowFromTestMethod), contents, StringComparison.Ordinal);
+        Assert.DoesNotContain(".cs:line", contents, StringComparison.Ordinal);
+        Assert.DoesNotContain(temporaryDirectory.Path, contents, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task WriteAsync_WhenCurrentLogExceedsThreshold_RotatesToPreviousFile()
     {
         using var temporaryDirectory = new TemporaryDirectory();
@@ -71,4 +95,7 @@ public sealed class LocalFileLoggerTests
             200,
             lines.Count(line => line.Contains("Concurrent failure", StringComparison.Ordinal)));
     }
+
+    private static void ThrowFromTestMethod()
+        => throw new InvalidOperationException("Expected test failure.");
 }

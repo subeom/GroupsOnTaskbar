@@ -37,12 +37,19 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        await EnsureLauncherWindowAsync();
-        RegisterActivationHandler();
-        await ToggleLauncherAsync();
+        try
+        {
+            await EnsureLauncherWindowAsync();
+            RegisterActivationHandler();
+            await ToggleLauncherAsync();
+        }
+        catch (Exception exception)
+        {
+            await ShowStartupExceptionAsync(exception);
+        }
     }
 
-    private Task EnsureLauncherWindowAsync()
+    private async Task EnsureLauncherWindowAsync()
     {
         if (_mainWindow is not null
             && _launcherWindowController is not null
@@ -51,7 +58,7 @@ public partial class App : Application
             && _startupConfigurationLoader is not null
             && _logger is not null)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         var localFolderPath = ApplicationData.Current.LocalFolder.Path;
@@ -62,8 +69,14 @@ public partial class App : Application
         var iconService = new ShortcutIconService(localFolderPath, _logger);
         _launcherViewModel = new LauncherViewModel(iconService);
         var launchService = new ShellAppLaunchService(new ProcessShellExecutor());
+        await _logger.WriteAsync(nameof(App), "Startup services initialized.");
 
+        await _logger.WriteAsync(nameof(App), "Creating launcher window.");
         _mainWindow = new MainWindow(_launcherViewModel);
+        await _logger.WriteAsync(nameof(App), "Launcher window constructed.");
+        _mainWindow.Activate();
+        _mainWindow.AppWindow.Hide();
+        await _logger.WriteAsync(nameof(App), "Launcher HWND initialized and hidden.");
 
         _launcherWindowController = new LauncherWindowController(
             _mainWindow,
@@ -74,8 +87,9 @@ public partial class App : Application
             _groupStore,
             () => _currentConfiguration,
             async configuration => _ = await LoadLauncherConfigurationAsync(configuration));
+        await _logger.WriteAsync(nameof(App), "Launcher controllers initialized.");
 
-        return Task.CompletedTask;
+        await _logger.WriteAsync(nameof(App), "Launcher window and controllers initialized.");
     }
 
     private void RegisterActivationHandler()
@@ -95,6 +109,11 @@ public partial class App : Application
 
         try
         {
+            if (_logger is not null)
+            {
+                await _logger.WriteAsync(nameof(App), "Activation processing started.");
+            }
+
             await EnsureLauncherWindowAsync();
             _launcherWindowController!.PrepareForActivation();
             if (!await LoadLauncherConfigurationAsync())
@@ -102,7 +121,18 @@ public partial class App : Application
                 return;
             }
 
+            if (_logger is not null)
+            {
+                await _logger.WriteAsync(nameof(App), "Launcher configuration loaded; toggling window.");
+            }
+
             _launcherWindowController.Toggle();
+            if (_logger is not null)
+            {
+                await _logger.WriteAsync(
+                    nameof(App),
+                    $"Launcher activation completed. WindowVisible={_launcherWindowController.IsWindowVisible}.");
+            }
         }
         catch (Exception exception)
         {
@@ -115,11 +145,40 @@ public partial class App : Application
                 "Launcher could not update",
                 "Taskbar Groups could not process the latest activation. Try the taskbar button again.",
                 Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
+            ShowLauncherErrorWindow();
         }
         finally
         {
             _activationGate.Release();
         }
+    }
+
+    private async Task ShowStartupExceptionAsync(Exception exception)
+    {
+        if (_logger is not null)
+        {
+            await _logger.WriteAsync(nameof(App), exception);
+        }
+
+        if (_mainWindow is not null)
+        {
+            ShowLauncherErrorWindow();
+            _mainWindow.ShowStatus(
+                "Taskbar Groups could not start",
+                exception.Message,
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
+        }
+    }
+
+    private void ShowLauncherErrorWindow()
+    {
+        if (_mainWindow is null)
+        {
+            return;
+        }
+
+        _mainWindow.AppWindow.Show();
+        _mainWindow.Activate();
     }
 
     private async Task<bool> LoadLauncherConfigurationAsync(LauncherConfiguration? configuration = null)

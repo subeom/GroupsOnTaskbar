@@ -20,6 +20,22 @@ public sealed class PackageAssetTests
     }
 
     [Fact]
+    public void AppProject_DisablesTrimmingForWinRtProjectionMetadata()
+    {
+        var projectPath = Path.Combine(AppProjectPath, "GroupsOnTaskbar.App.csproj");
+        var project = XDocument.Load(projectPath);
+        var publishTrimmed = project
+            .Descendants()
+            .Where(element => element.Name.LocalName == "PublishTrimmed")
+            .ToArray();
+
+        Assert.NotEmpty(publishTrimmed);
+        Assert.All(
+            publishTrimmed,
+            element => Assert.False(bool.Parse(element.Value)));
+    }
+
+    [Fact]
     public void ApplicationIcon_ContainsTheExpectedMultiSizeFrames()
     {
         var iconPath = Path.Combine(AppAssetsPath, "AppIcon.ico");
